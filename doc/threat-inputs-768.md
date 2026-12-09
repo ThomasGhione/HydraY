@@ -33,11 +33,17 @@ Pairwise halves are 384 (`PAIRWISE_OUT`), l1's input is 768.
 
 ## The embedded net
 
-`nnue/net/hydray.nnue.sha256` names `hydray-threats768-v10-ft-antidead-steps-qat-80sb-reordered.nnue`
-(sha256 `bc3c5971...`), the first trained 768 threat net, fetched from the Hugging Face
-bucket by `make`. Until 2026-11-17 the embedded net was a placeholder: **the 4.4.0 net cut
-to 768 with `cut_width.py`** (sha256 `fdf0eaba...`, also in the bucket), not a trained net
-(a 1024-wide file cannot be loaded by this build); compare nothing against it.
+`nnue/net/hydray.nnue.sha256` names `hydray-threats768-v11-ft-antidead-long-qat-100sb-reordered.nnue`
+(sha256 `0e3cc56d...`, `53,628,992 B`), trained on `v11` (`long-420`: 320 SB `antidead-long` +
+100 SB `ft-antidead-long-qat`, 0/128 dead L1 neurons, reordered on `v11.holdout.bin`: L1 work
+`58.8% -> 43.3%`), fetched from the Hugging Face bucket by `make`. Against the previous `v10` 768
+net (`bc3c5971...`, `160+80` QAT reordered) at `4+0.04` (`Threads=1`, `Hash=64`, E-cores 4-11):
+`+59.30 ± 7.22 Elo` (`nElo +94.43 ± 11.28`, `LOS 100.00%`, `3,644` games: `1102W / 486L / 2056D`,
+`Ptnml [29, 255, 768, 611, 159]`).
+
+Previous embedded nets (still in the bucket): `hydray-threats768-v10-ft-antidead-steps-qat-80sb-reordered.nnue`
+(sha256 `bc3c5971...`, first trained 768 threat net, 2026-11-17) and the initial placeholder
+(4.4.0 cut to 768 with `cut_width.py`, sha256 `fdf0eaba...`).
 
 ## Verified (2026-11-15)
 
