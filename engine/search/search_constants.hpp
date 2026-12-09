@@ -114,12 +114,12 @@ void rebuildSearchDerivedTables() noexcept;
 
 // --- Late move reductions ---
 // LMR_C == LMR_C_PERCENT / 100.0 (int spin for the tuner).
-inline Spin LMR_C_PERCENT{355, "LMR_C_PERCENT", 150, 600};
+inline Spin LMR_C_PERCENT{365, "LMR_C_PERCENT", 150, 600};
 // Extra plies of reduction at an expected cut node.
-inline Spin LMR_CUT_BONUS{1, "LMR_CUT_BONUS", 0, 4};
+inline Spin LMR_CUT_BONUS{2, "LMR_CUT_BONUS", 0, 4};
 // First reduced move index: LMR_MIN_INDEX_ALL at an expected all node
 // (non-PV, not cut), 4 elsewhere.
-inline Spin LMR_MIN_INDEX_ALL{4, "LMR_MIN_INDEX_ALL", 1, 8};
+inline Spin LMR_MIN_INDEX_ALL{2, "LMR_MIN_INDEX_ALL", 1, 8};
 // Reduction change for a quiet: LMR_BAD_HIST - LMR_GOOD_HIST * n, n = positive
 // signals among its butterfly and continuation history.
 inline Spin LMR_GOOD_HIST{1, "LMR_GOOD_HIST", 0, 3};
@@ -127,10 +127,10 @@ inline Spin LMR_BAD_HIST{1, "LMR_BAD_HIST", 0, 3};
 // Quiet, continuation and capture history bonus: (depth + 1)^2 * HIST_BONUS_PCT / 100.
 inline Spin HIST_BONUS_PCT{101, "HIST_BONUS_PCT", 25, 1000};
 // Without a hash move a PV or cut node from IIR_MIN_DEPTH takes a ply of depth.
-inline Spin IIR_MIN_DEPTH{4, "IIR_MIN_DEPTH", 2, 12};
+inline Spin IIR_MIN_DEPTH{3, "IIR_MIN_DEPTH", 2, 12};
 // Re-search after a reduced fail high: one ply deeper when the score beats the
 // best so far by LMR_DEEPER_MARGIN + 2 * depth, one shallower below LMR_SHALLOWER_MARGIN.
-inline Spin LMR_DEEPER_MARGIN{35, "LMR_DEEPER_MARGIN", 0, 200};
+inline Spin LMR_DEEPER_MARGIN{25, "LMR_DEEPER_MARGIN", 0, 200};
 inline Spin LMR_SHALLOWER_MARGIN{7, "LMR_SHALLOWER_MARGIN", 0, 100};
 inline constexpr int LMR_MAX_DEPTH = 20; // deeper nodes use the last row
 
