@@ -51,6 +51,8 @@ namespace Searcher {
 using chess::Board;
 using chess::Move;
 
+static_assert(TT::BUCKET_BYTES == (size_t{1} << Board::HashPrefetch::BUCKET_SHIFT));
+
 namespace {
 
 // A king can only vanish after an illegal FEN: losing ours is a mate, taking
@@ -108,6 +110,11 @@ inline NodeEval nodeEval(Board& b, SearchRuntime& runtime, const TT::ProbeResult
     const int32_t ttScore = scoreFromTT(tte.score, ply);
     const bool replaced = tte.hit && ttBoundCutoff(tte.flag, ttScore, corrected, corrected);
     return {raw, corrected, replaced ? std::clamp(ttScore, -TB_WIN_BOUND + 1, TB_WIN_BOUND - 1) : corrected};
+}
+
+// The child's TT bucket and eval-cache slot, for doMove to prefetch.
+Board::HashPrefetch hashPrefetch(const TT& tt) noexcept {
+    return {tt.rawTableBase(), tt.bucketByteMask(), evalCache.rawBase(), EvalCache::BYTE_MASK};
 }
 
 // "Level enough that a repetition is acceptable": half a pawn, converted to
@@ -285,6 +292,8 @@ struct SearchContext {
     // Expected cut node: a null-window child whose parent hopes it fails
     // high. Always false at PV nodes.
     bool     cutNode         {};
+    uint64_t threats         {};
+    int16_t* contX[CONT_X_N] {};
 };
 
 struct SearchMoveResult {
@@ -378,6 +387,12 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
     const uint8_t oppColor = Board::oppositeColor(ctx.activeColor);
     bool prunedAny = false;
     bool lmpSkipTried = false;
+    const Board::HashPrefetch ttPrefetch = hashPrefetch(*runtime.transpositionTable);
+    // A move skipped by a pruning rule, counted in its SEARCH_STATS field.
+    const auto pruned = [&](uint64_t SearchStats::* counter) {
+        if constexpr (kSearchStats) ++(gSearchStats.*counter);
+        prunedAny = true;
+    };
 
     while (movePicker.hasNext()) {
         const int moveIndex = movePicker.currentIndex;
@@ -391,54 +406,48 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         const bool isFirstMove = (moveIndex == 0);
         const MoveTraits t = moveTraits(b, m, enPassant, promotionRank);
         const bool isQuietMove = !t.isCapture && !t.isPromotion;
+        // Always the last term of a rule: it costs two magic lookups, and every
+        // cheaper term rejects far more often.
+        const auto noCheck = [&] {
+            return t.fromType == Board::KING
+                || !Sorter::givesCheckAfterQuietMoveFast(b, m, t.fromType, oppKingSq, b.getPiecesBitMap());
+        };
 
         if (canLMP && isQuietMove && moveIndex >= lmpLimit) {
-            if constexpr (kSearchStats) ++gSearchStats.prunedLmp;
-            prunedAny = true;
+            pruned(&SearchStats::prunedLmp);
             if (!lmpSkipTried) {
                 lmpSkipTried = true;
                 skipToLosingCaptures(movePicker, b, enPassant, promotionRank);
             }
             continue;
         }
-        // givesCheck is the last term: it costs two magic lookups, and every
-        // cheaper term rejects far more often.
-        if (canFutilityPrune && isQuietMove && moveIndex > 0 && ctx.staticEval + futilityMargin <= alpha
-            && (t.fromType == Board::KING
-                || !Sorter::givesCheckAfterQuietMoveFast(b, m, t.fromType, oppKingSq, b.getPiecesBitMap()))) {
-            if constexpr (kSearchStats) ++gSearchStats.prunedFutility;
-            prunedAny = true;
+        if (canFutilityPrune && isQuietMove && moveIndex > 0 && ctx.staticEval + futilityMargin <= alpha && noCheck()) {
+            pruned(&SearchStats::prunedFutility);
             continue;
         }
         // Late quiets with a very negative history rarely raise alpha at low depth.
         if (isQuietMove && interiorNonPv && ctx.depth >= 1 && ctx.depth <= 3 && moveIndex > 0
-            && runtime.history[usSide][m.from][m.to] < HISTORY_PRUNE_THRESHOLD[ctx.depth]) {
-            if constexpr (kSearchStats) ++gSearchStats.prunedHistory;
-            prunedAny = true;
+            && runtime.history[usSide][(ctx.threats >> m.from) & 1][(ctx.threats >> m.to) & 1][m.from][m.to]
+               < HISTORY_PRUNE_THRESHOLD[ctx.depth]) {
+            pruned(&SearchStats::prunedHistory);
             continue;
         }
         // Clearly losing captures at shallow non-PV nodes; move 0 is always searched.
         if (t.isCapture && !t.isPromotion && moveIndex > 0 && interiorNonPv && ctx.depth <= SEE_PRUNE_MAX_DEPTH
             && Sorter::staticExchangeEvaluation(b, m) < -SEE_CAPTURE_MARGIN * ctx.depth) {
-            if constexpr (kSearchStats) ++gSearchStats.prunedSee;
-            prunedAny = true;
+            pruned(&SearchStats::prunedSee);
             continue;
         }
         // Quiets that lose material, checks excepted as in futility.
         if (isQuietMove && moveIndex > 0 && interiorNonPv && ctx.depth <= QUIET_SEE_MAX_DEPTH
-            && Sorter::staticExchangeEvaluation(b, m) < -QUIET_SEE_MARGIN * ctx.depth * ctx.depth
-            && (t.fromType == Board::KING
-                || !Sorter::givesCheckAfterQuietMoveFast(b, m, t.fromType, oppKingSq, b.getPiecesBitMap()))) {
-            if constexpr (kSearchStats) ++gSearchStats.prunedSee;
-            prunedAny = true;
+            && Sorter::staticExchangeEvaluation(b, m) < -QUIET_SEE_MARGIN * ctx.depth * ctx.depth && noCheck()) {
+            pruned(&SearchStats::prunedSee);
             continue;
         }
 
+        runtime.contRowStack[ctx.ply] = contHistRow(usSide, t.isPromotion ? m.promotionType : t.fromType, m.to);
         Board::MoveState state;
-        b.doMove(m, state);
-        // The child's TT bucket and eval cache slot load while the child checks its node entry.
-        runtime.transpositionTable->prefetch(b.getHash());
-        evalCache.prefetch(b.getHash());
+        b.doMove(m, state, ttPrefetch);
 
         const bool forcing = t.isCapture || t.isPromotion || moveIndex < 3;
         const bool givesCheck = ctx.depth >= 2 && ctx.depth <= 4 && forcing && b.inCheck(oppColor);
@@ -451,53 +460,44 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         };
 
         int32_t score;
+        int fullDepth = childDepth;
         // Late captures are reduced too: ordering puts the good ones early.
         const int lmrMinIndex = (!PV && !ctx.cutNode) ? LMR_MIN_INDEX_ALL : 4;
-        // Below index 4 only plain quiets may be reduced: captures, killers and
-        // the countermove fail high there several times as often.
-        const bool earlyReducible = moveIndex >= 4 || !LMR_EARLY_QUIET_ONLY
-            || (isQuietMove && !m.sameFromTo(runtime.killerMoves[ctx.ply][0])
-                && !m.sameFromTo(runtime.killerMoves[ctx.ply][1])
-                && !(ctx.previousMove != nullptr
-                     && runtime.counterMoves[ctx.previousMove->from][ctx.previousMove->to] == TT::Entry::encodeMove(m)));
-        if (ctx.depth >= 3 && moveIndex >= lmrMinIndex && earlyReducible && !t.isPromotion) {
+        if (ctx.depth >= 3 && moveIndex >= lmrMinIndex && !t.isPromotion) {
             int reduction = LMR_REDUCTIONS[std::min(ctx.depth, LMR_MAX_DEPTH - 1)][moveIndex];
             if (PV) reduction = std::max(1, reduction - 1);
             if (ctx.iirActive) reduction = std::min(reduction + 1, childDepth - 1);
             // More when the eval is falling, and at an expected cut node.
             reduction += !ctx.improving + (ctx.cutNode ? LMR_CUT_BONUS : 0);
-            // History sign: the few quiets above zero fail high several times as often.
+            // History signs: the few quiets above zero fail high several times as often.
             if (isQuietMove) {
-                const bool goodBf = runtime.history[usSide][m.from][m.to] > 0;
-                if (LMR_HIST_MODE == 0) {
-                    reduction += goodBf ? -LMR_GOOD_HIST : LMR_BAD_HIST;
-                } else {
-                    const int n = goodBf + (ctx.contHistEntry != nullptr
-                                            && ctx.contHistEntry[contHistIndex(t.fromType, m.to)] > 0);
-                    reduction += (LMR_HIST_MODE == 1) ? LMR_BAD_HIST - LMR_GOOD_HIST * n
-                                                      : (n > 0 ? -LMR_GOOD_HIST : LMR_BAD_HIST);
-                }
+                const int n = (runtime.history[usSide][(ctx.threats >> m.from) & 1][(ctx.threats >> m.to) & 1][m.from][m.to] > 0)
+                            + (ctx.contHistEntry != nullptr && ctx.contHistEntry[contHistIndex(t.fromType, m.to)] > 0);
+                reduction += LMR_BAD_HIST - LMR_GOOD_HIST * n;
             }
-            if (LMR_CHECK_LESS > 0 && b.inCheck(oppColor)) reduction -= LMR_CHECK_LESS;
             reduction = std::clamp(reduction, 1, childDepth - 1);
             const int reducedDepth = std::max(1, childDepth - reduction);
             if constexpr (kSearchStats) {
                 ++gSearchStats.lmrSearches;
                 gSearchStats.lmrReductionSum += static_cast<uint64_t>(childDepth - reducedDepth);
             }
-            runtime.reductionStack[ctx.ply] = childDepth - reducedDepth;
             score = search(reducedDepth, alpha, scoutBeta, true);
-            runtime.reductionStack[ctx.ply] = 0;
             if (score > alpha) {
                 if constexpr (kSearchStats) ++gSearchStats.lmrResearches;
-                score = search(childDepth, alpha, scoutBeta, !ctx.cutNode);
+                // A reduced score far above the best so far earns an extra ply, one
+                // barely above it loses one; none is made unless it goes deeper than the first.
+                if (best > NEG_INF) {
+                    fullDepth += (score > best + LMR_DEEPER_MARGIN + 2 * childDepth)
+                               - (score < best + LMR_SHALLOWER_MARGIN);
+                }
+                if (fullDepth > reducedDepth) score = search(fullDepth, alpha, scoutBeta, !ctx.cutNode);
             }
         } else {
             // The first move of a PV node is a PV child; every other first search is a null window.
             score = search(childDepth, alpha, scoutBeta, !(PV && isFirstMove) && !ctx.cutNode);
         }
         // Only a PV node's full window is wider than the scout's.
-        if (PV && !isFirstMove && score > alpha) score = search(childDepth, alpha, beta, false);
+        if (PV && !isFirstMove && score > alpha) score = search(fullDepth, alpha, beta, false);
 
         b.undoMove(m, state);
         searchedAnyMove = true;
@@ -526,9 +526,14 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             const int32_t bonus = (ctx.depth + 1) * (ctx.depth + 1) * HIST_BONUS_PCT / 100;
             // A quiet move's butterfly and continuation history, for the bonus and the malus alike.
             const auto quietHistory = [&](int from, int to, int pieceType, int32_t delta) {
-                applyHistoryGravity(runtime.history[usSide][from][to], delta, MAX_HISTORY);
+                applyHistoryGravity(runtime.history[usSide][(ctx.threats >> from) & 1][(ctx.threats >> to) & 1][from][to],
+                                    delta, MAX_HISTORY);
                 if (ctx.contHistEntry != nullptr)
                     applyHistoryGravity(ctx.contHistEntry[contHistIndex(pieceType, to)], delta, MAX_HISTORY);
+                for (int k = 0; k < CONT_X_N; ++k) {
+                    if (ctx.contX[k] != nullptr)
+                        applyHistoryGravity(ctx.contX[k][contHistIndex(pieceType, to)], delta, MAX_HISTORY);
+                }
             };
             if (t.isCapture) {
                 int16_t* cell = runtime.captureHistory[usSide][m.to][t.victimType];
@@ -601,18 +606,6 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         const int32_t ttScore = scoreFromTT(tte.score, ply);
         if (ttBoundCutoff(tte.flag, ttScore, alpha, beta)) {
             if constexpr (kSearchStats) ++gSearchStats.ttCuts;
-            // A quiet hash move that fails high here earns the history bonus a
-            // searched cutoff would give it.
-            if (TT_CUT_HIST && allowHeuristicUpdates && ttScore >= beta && tte.move != 0) {
-                const Move ttMove = TT::Entry::decodeMove(tte.move);
-                const uint8_t piece = b.get(ttMove.from);
-                const uint8_t us = b.getActiveColor();
-                const MoveTraits tt = moveTraits(b, ttMove, b.getEnPassant(), Board::promotionRank(us == Board::WHITE));
-                if (piece != Board::EMPTY && (piece & Board::MASK_COLOR) == us && !tt.isCapture && !tt.isPromotion) {
-                    applyHistoryGravity(runtime.history[Board::colorToIndex(us)][ttMove.from][ttMove.to],
-                                        (depth + 1) * (depth + 1) * HIST_BONUS_PCT / 100, MAX_HISTORY);
-                }
-            }
             return ttScore;
         }
     }
@@ -653,15 +646,6 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     const bool improving = !inCheck && ply >= 2
         && runtime.evalStack[ply - 2] != NEG_INF && staticEval > runtime.evalStack[ply - 2];
 
-    // Hindsight: a node reduced a lot whose opponent is not worse off gets a
-    // ply back; a reduced node where both static evals look good gives one up.
-    if (ply > 0 && !inCheck && runtime.evalStack[ply - 1] != NEG_INF) {
-        const int priorReduction = runtime.reductionStack[ply - 1];
-        if (HINDSIGHT_EXT && priorReduction >= 3 && staticEval <= -runtime.evalStack[ply - 1]) ++depth;
-        if (HINDSIGHT_MARGIN > 0 && priorReduction >= 2 && depth >= 2
-            && staticEval + runtime.evalStack[ply - 1] > HINDSIGHT_MARGIN) --depth;
-    }
-
     const int side = Board::colorToIndex(activeColor);
     int singularExtension = 0;
     if (!hasExcludedMove && !inCheck && depth >= SE_MIN_DEPTH && ply > 0 && tte.hit
@@ -696,7 +680,8 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         if constexpr (kSearchStats) ++gSearchStats.nmpTries;
         const int reduction = NMP_BASE_R + depth / 3 + std::clamp<int32_t>((staticEval - beta) / NMP_EVAL_DIV, 0, NMP_EVAL_MAX);
         Board::MoveState nullState;
-        b.doNullMove(nullState);
+        runtime.contRowStack[ply] = -1;
+        b.doNullMove(nullState, hashPrefetch(tt));
         const int32_t nullScore = -searchPosition<false>(b, runtime, depth - reduction, -beta, -alpha, ply + 1,
                                                   allowHeuristicUpdates, nullptr, false);
         b.undoNullMove(nullState);
@@ -718,13 +703,16 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     // (behind a qsearch filter above depth 4) makes a fail high very likely.
     if (interiorNonPv && depth >= PROBCUT_MIN_DEPTH && std::abs(beta) < POS_INF - 1000) {
         const int32_t probcutBound = beta + PROBCUT_MARGIN;
+        const Board::HashPrefetch pcPrefetch = hashPrefetch(tt);
         for (const Move& mc : MoveGenerator::generateTacticalMoves(b)) {
             // A singular probe asks about the OTHER moves: the excluded one must not answer.
             if (hasExcludedMove && mc.sameFromTo(excludedMove)) continue;
             // Raw SEE on purpose: PROBCUT_MARGIN was tuned as a material threshold here.
             if (Sorter::staticExchangeEvaluation(b, mc) < PROBCUT_MARGIN) continue;
             Board::MoveState pcState;
-            b.doMove(mc, pcState);
+            const int pcPiece = mc.promotionType != 0 ? mc.promotionType : (b.get(mc.from) & Board::MASK_PIECE_TYPE);
+            runtime.contRowStack[ply] = contHistRow(side, pcPiece, mc.to);
+            b.doMove(mc, pcState, pcPrefetch);
             int32_t pcScore = probcutBound;
             if (depth > 4) pcScore = -quiescenceSearch(b, runtime, -probcutBound, -probcutBound + 1, ply + 1);
             if (pcScore >= probcutBound) {
@@ -748,23 +736,32 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         contHistEntry = &runtime.contHist[side ^ 1][prevPiece - 1][previousMove->to][0][0];
     }
 
-    MoveList moves = MoveGenerator::generateLegalMoves(b, checkers);
-    if (moves.is_empty()) return inCheck ? (-MATE_VALUE + ply) : 0; // mated or stalemated
+    int16_t* contX[CONT_X_N];
+    for (int k = 0; k < CONT_X_N; ++k) {
+        const int p = ply - CONT_X_PLIES[k];
+        const int row = (p >= 0) ? runtime.contRowStack[p] : -1;
+        contX[k] = (row >= 0) ? &runtime.contHistX[k][row * CONT_HIST_ROW_SIZE] : nullptr;
+    }
+
+    MovePicker movePicker;
+    MoveGenerator::generateLegalMoves(b, checkers, movePicker.moves);
+    if (movePicker.moves.is_empty()) return inCheck ? (-MATE_VALUE + ply) : 0; // mated or stalemated
 
     bool hasHashMove = false;
-    MovePicker movePicker = Sorter::sortLegalMoves(std::move(moves), ply, b, runtime, tte.move,
-                                                   previousMove, &hasHashMove, contHistEntry);
+    const uint64_t threats = b.attackedBy(side ^ 1);
+    Sorter::scoreLegalMoves(movePicker, ply, b, runtime, tte.move, previousMove, &hasHashMove, contHistEntry, threats,
+                            contX);
     // Without a verified hash move: no singular extension, and IIR reduces:
-    // one ply of depth at PV and cut nodes in IIR_MODE 1, else one more LMR ply.
+    // one ply of depth at PV and cut nodes, else one more LMR ply.
     const bool iirNode = !hasHashMove && depth >= 6 && ply > 0;
-    const bool iirDepth = IIR_MODE == 1 && !hasHashMove && depth >= IIR_MIN_DEPTH && ply > 0
-                          && (isPVNode || cutNode);
+    const bool iirDepth = !hasHashMove && depth >= IIR_MIN_DEPTH && ply > 0 && (isPVNode || cutNode);
     if (iirDepth) --depth;
-    const SearchContext ctx{
+    SearchContext ctx{
         previousMove, contHistEntry, depth, ply, staticEval,
         hasHashMove ? singularExtension : 0, excludedMove, activeColor, inCheck,
-        iirNode && !iirDepth, improving, cutNode && !isPVNode
+        iirNode && !iirDepth, improving, cutNode && !isPVNode, threats, {}
     };
+    for (int k = 0; k < CONT_X_N; ++k) ctx.contX[k] = contX[k];
 
     const SearchMoveResult result = searchMoves<PV>(b, movePicker, ctx, alpha, beta, runtime, allowHeuristicUpdates);
     const int32_t best = result.score;
@@ -840,16 +837,15 @@ int32_t quiescenceSearch(Board& b, SearchRuntime& runtime, int32_t alpha, int32_
                                     : MoveGenerator::generateQSearchTacticalMoves(b, best, alpha, ply);
     if (!movePicker.hasNext()) return inCheck ? (-MATE_VALUE + ply) : best; // mated, or the stand pat
 
+    const Board::HashPrefetch qsPrefetch = hashPrefetch(tt);
     while (movePicker.hasNext()) {
-        const Move m = movePicker.nextMove();
+        const Move m = movePicker.nextMove<false>();
         if (runtime.shouldAbort()) {
             runtime.markInterrupted();
             return evaluate(b);
         }
         Board::MoveState state;
-        b.doMove(m, state);
-        tt.prefetch(b.getHash());
-        evalCache.prefetch(b.getHash());
+        b.doMove(m, state, qsPrefetch);
         const int32_t score = -quiescenceSearch(b, runtime, -beta, -alpha, ply + 1);
         b.undoMove(m, state);
         best = std::max(best, score);
@@ -880,6 +876,9 @@ Move getBestMove(Board& rootBoard, const MoveList& moves, SearchRuntime& runtime
 
     const auto scoreMove = [&](const Move& m, int32_t lo, int32_t hi, bool cut) {
         Board::MoveState state;
+        const int rootPiece = m.promotionType != 0 ? m.promotionType
+                                                   : (rootBoard.get(m.from) & Board::MASK_PIECE_TYPE);
+        runtime.contRowStack[0] = contHistRow(Board::colorToIndex(rootBoard.getActiveColor()), rootPiece, m.to);
         rootBoard.doMove(m, state);
         const int32_t score = -searchNode(rootBoard, runtime, std::max(0, runtime.depth - 1), -hi, -lo, 1,
                                           true, nullptr, true, Move{}, cut);
@@ -916,6 +915,7 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
                                             int startDepth, int targetDepth) noexcept {
     IterativeSearchResult result;
     if constexpr (kSearchStats) gSearchStats = SearchStats{};
+    rootBoard.setWeightPrefetch(Board::onEfficiencyCore());
     const int firstDepth = std::max(1, startDepth);
     const int maxDepth = std::max(firstDepth, targetDepth);
 

@@ -70,19 +70,19 @@ static_assert(MATE_VALUE + MAX_PLY <= std::numeric_limits<int16_t>::max(),
 // rebuildSearchDerivedTables() after a spin write.
 // Null-move reduction: NMP_BASE_R + depth / 3, deeper the further eval beats beta.
 inline Spin NMP_BASE_R{4, "NMP_BASE_R", 1, 8};
-inline Spin NMP_EVAL_DIV{260, "NMP_EVAL_DIV", 50, 400};
+inline Spin NMP_EVAL_DIV{235, "NMP_EVAL_DIV", 50, 400};
 inline Spin NMP_EVAL_MAX{4, "NMP_EVAL_MAX", 0, 10};
 // Reverse futility pruning margin per remaining ply.
-inline Spin RFP_MARGIN_PER_DEPTH{63, "RFP_MARGIN_PER_DEPTH", 30, 250};
+inline Spin RFP_MARGIN_PER_DEPTH{55, "RFP_MARGIN_PER_DEPTH", 30, 250};
 // Futility margin FUTILITY_MID_STEP * depth, depth 1..FUTILITY_MAX_DEPTH.
 inline constexpr int FUTILITY_DEPTH_CAP = 10;
 inline Spin FUTILITY_MAX_DEPTH{6, "FUTILITY_MAX_DEPTH", 0, FUTILITY_DEPTH_CAP};
-inline Spin FUTILITY_MID_STEP{171, "FUTILITY_MID_STEP", 80, 600};
+inline Spin FUTILITY_MID_STEP{150, "FUTILITY_MID_STEP", 80, 600};
 // LMP threshold, depth 1..LMP_MAX_DEPTH: the base curve scaled by
 // LMP_SCALE_PCT[improving]. Higher = more permissive.
 inline constexpr int LMP_DEPTH_CAP = 10;
 inline Spin LMP_MAX_DEPTH{4, "LMP_MAX_DEPTH", 0, LMP_DEPTH_CAP};
-inline Spin LMP_SCALE_PCT[2] = {{50, "LMP_SCALE_STD_PCT", 10, 250}, {53, "LMP_SCALE_IMP_PCT", 10, 250}};
+inline Spin LMP_SCALE_PCT[2] = {{45, "LMP_SCALE_STD_PCT", 10, 250}, {48, "LMP_SCALE_IMP_PCT", 10, 250}};
 inline int lmpThreshold(bool improving, int depth) noexcept {
     const int base = improving ? depth * depth + 7 * depth + 8 : (depth + 2) * (depth + 3);
     return base * LMP_SCALE_PCT[improving] / 100;
@@ -114,35 +114,24 @@ void rebuildSearchDerivedTables() noexcept;
 
 // --- Late move reductions ---
 // LMR_C == LMR_C_PERCENT / 100.0 (int spin for the tuner).
-inline Spin LMR_C_PERCENT{314, "LMR_C_PERCENT", 150, 600};
+inline Spin LMR_C_PERCENT{365, "LMR_C_PERCENT", 150, 600};
 // Extra plies of reduction at an expected cut node.
-inline Spin LMR_CUT_BONUS{1, "LMR_CUT_BONUS", 0, 4};
+inline Spin LMR_CUT_BONUS{2, "LMR_CUT_BONUS", 0, 4};
 // First reduced move index: LMR_MIN_INDEX_ALL at an expected all node
 // (non-PV, not cut), 4 elsewhere.
-inline Spin LMR_MIN_INDEX_ALL{4, "LMR_MIN_INDEX_ALL", 1, 8};
-// 1: below index 4 only quiets that are neither killer nor countermove.
-inline Spin LMR_EARLY_QUIET_ONLY{0, "LMR_EARLY_QUIET_ONLY", 0, 1};
-// Reduction change for a quiet by its butterfly history sign: -LMR_GOOD_HIST
-// above zero, +LMR_BAD_HIST otherwise.
+inline Spin LMR_MIN_INDEX_ALL{2, "LMR_MIN_INDEX_ALL", 1, 8};
+// Reduction change for a quiet: LMR_BAD_HIST - LMR_GOOD_HIST * n, n = positive
+// signals among its butterfly and continuation history.
 inline Spin LMR_GOOD_HIST{1, "LMR_GOOD_HIST", 0, 3};
 inline Spin LMR_BAD_HIST{1, "LMR_BAD_HIST", 0, 3};
-// 0: butterfly sign only; 1: LMR_BAD_HIST - LMR_GOOD_HIST * n, n = positive
-// signals among butterfly and continuation history; 2: -LMR_GOOD_HIST if any.
-inline Spin LMR_HIST_MODE{1, "LMR_HIST_MODE", 0, 2};
 // Quiet, continuation and capture history bonus: (depth + 1)^2 * HIST_BONUS_PCT / 100.
 inline Spin HIST_BONUS_PCT{101, "HIST_BONUS_PCT", 25, 1000};
-// 0: no hash move adds an LMR ply; 1: at PV and cut nodes it takes a ply of depth.
-inline Spin IIR_MODE{1, "IIR_MODE", 0, 1};
-inline Spin IIR_MIN_DEPTH{4, "IIR_MIN_DEPTH", 2, 12};
-// 1: a TT cutoff by a quiet hash move gives it the cutoff history bonus.
-inline Spin TT_CUT_HIST{0, "TT_CUT_HIST", 0, 1};
-// Plies less of reduction for a move that gives check (0 = off).
-inline Spin LMR_CHECK_LESS{0, "LMR_CHECK_LESS", 0, 3};
-// Hindsight depth: +1 after a reduction of 3+ when the opponent is not worse
-// off (1 = on); -1 after a reduction of 2+ when both static evals sum above
-// HINDSIGHT_MARGIN (0 = off).
-inline Spin HINDSIGHT_EXT{0, "HINDSIGHT_EXT", 0, 1};
-inline Spin HINDSIGHT_MARGIN{0, "HINDSIGHT_MARGIN", 0, 2000};
+// Without a hash move a PV or cut node from IIR_MIN_DEPTH takes a ply of depth.
+inline Spin IIR_MIN_DEPTH{3, "IIR_MIN_DEPTH", 2, 12};
+// Re-search after a reduced fail high: one ply deeper when the score beats the
+// best so far by LMR_DEEPER_MARGIN + 2 * depth, one shallower below LMR_SHALLOWER_MARGIN.
+inline Spin LMR_DEEPER_MARGIN{25, "LMR_DEEPER_MARGIN", 0, 200};
+inline Spin LMR_SHALLOWER_MARGIN{7, "LMR_SHALLOWER_MARGIN", 0, 100};
 inline constexpr int LMR_MAX_DEPTH = 20; // deeper nodes use the last row
 
 // --- History bounds ---
@@ -157,18 +146,18 @@ inline constexpr int32_t CORR_HIST_LIMIT      = 1024;
 inline constexpr int32_t CORR_HIST_SCALE      = 131072;
 // Update bonus: residual * depth * rate / 1280 (160 = 1/8, 128 = 1/10 after a
 // raised alpha), clamped to +-CORR_BONUS_CAP (UCI spins).
-inline Spin CORR_BONUS_RATE{160, "CORR_BONUS_RATE", 0, 640};
-inline Spin CORR_BONUS_RATE_RAISED{128, "CORR_BONUS_RATE_RAISED", 0, 640};
+inline Spin CORR_BONUS_RATE{176, "CORR_BONUS_RATE", 0, 640};
+inline Spin CORR_BONUS_RATE_RAISED{141, "CORR_BONUS_RATE_RAISED", 0, 640};
 inline Spin CORR_BONUS_CAP{CORR_HIST_LIMIT / 4, "CORR_BONUS_CAP", 0, 512};
 // Weights of each table in the applied correction (UCI spins).
-inline Spin CORR_WEIGHT_PAWN{10347, "CORR_WEIGHT_PAWN", 0, 32768};
-inline Spin CORR_WEIGHT_MINOR{8821, "CORR_WEIGHT_MINOR", 0, 32768};
-inline Spin CORR_WEIGHT_NON_PAWN{11665, "CORR_WEIGHT_NON_PAWN", 0, 32768};
+inline Spin CORR_WEIGHT_PAWN{8000, "CORR_WEIGHT_PAWN", 0, 32768};
+inline Spin CORR_WEIGHT_MINOR{11200, "CORR_WEIGHT_MINOR", 0, 32768};
+inline Spin CORR_WEIGHT_NON_PAWN{14500, "CORR_WEIGHT_NON_PAWN", 0, 32768};
 // Update bonus of the minor and non-pawn tables, in 128ths of the pawn one (UCI spins).
-inline Spin CORR_UPDATE_MINOR{156, "CORR_UPDATE_MINOR", 0, 512};
-inline Spin CORR_UPDATE_NON_PAWN{178, "CORR_UPDATE_NON_PAWN", 0, 512};
+inline Spin CORR_UPDATE_MINOR{185, "CORR_UPDATE_MINOR", 0, 512};
+inline Spin CORR_UPDATE_NON_PAWN{210, "CORR_UPDATE_NON_PAWN", 0, 512};
 // Global strength of the applied correction, in percent (UCI spin).
-inline Spin CORR_HIST_WEIGHT_PCT{100, "CORR_HIST_WEIGHT_PCT", 0, 400};
+inline Spin CORR_HIST_WEIGHT_PCT{110, "CORR_HIST_WEIGHT_PCT", 0, 400};
 
 // --- Quiescence search ---
 inline constexpr uint8_t MAX_QSEARCH_DEPTH = 48;
@@ -212,8 +201,16 @@ inline constexpr int MAX_HELPER_THREADS = 63;
 // of bounds (the debug assert in searchPosition guards the one board read).
 inline constexpr int CONT_HIST_PIECE_TYPES   = 6;
 inline constexpr int CONT_HIST_PIECE_STRIDE  = 64;
+inline constexpr int CONT_HIST_ROW_SIZE      = CONT_HIST_PIECE_TYPES * CONT_HIST_PIECE_STRIDE;
+// Extra continuation histories keyed by our own move CONT_X_PLIES[k] plies back.
+inline constexpr int CONT_X_PLIES[] = {2, 4};
+inline constexpr int CONT_X_N = 2;
 inline constexpr int contHistIndex(int pieceType, int toSq) noexcept {
     return (pieceType - 1) * CONT_HIST_PIECE_STRIDE + toSq;
+}
+// Row of a continuation table selected by `side` moving a pieceType to toSq.
+constexpr int16_t contHistRow(int side, int pieceType, int toSq) noexcept {
+    return static_cast<int16_t>((side * CONT_HIST_PIECE_TYPES + pieceType - 1) * CONT_HIST_PIECE_STRIDE + toSq);
 }
 
 // --- Move ordering scores ---

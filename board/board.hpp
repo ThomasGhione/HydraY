@@ -149,16 +149,32 @@ public:
     // --- Board access ---
     __attribute__((hot, always_inline)) constexpr uint8_t get(uint8_t index) const noexcept { return chessboard[index]; }
 
+    // The TT's bucket array and the eval cache, for doMove to prefetch the
+    // child's lines as soon as its key is known.
+    struct HashPrefetch {
+        static constexpr uint8_t BUCKET_SHIFT = 6;
+        const std::byte* base;
+        size_t byteMask;
+        const std::byte* evalBase;
+        size_t evalByteMask;
+
+        __attribute__((always_inline))
+        void prefetch(uint64_t key) const noexcept {
+            __builtin_prefetch(base + ((key << BUCKET_SHIFT) & byteMask), 0, 3);
+            __builtin_prefetch(evalBase + ((key << 3) & evalByteMask), 0, 3);
+        }
+    };
+
     // --- Move execution ---
     void doMove(const Move& m, MoveState& st) noexcept;
+    void doMove(const Move& m, MoveState& st, const HashPrefetch& tt) noexcept;
     void undoMove(const Move& m, const MoveState& st) noexcept;
-    void doNullMove(MoveState& st) noexcept;
+    void doNullMove(MoveState& st, const HashPrefetch& tt = {}) noexcept;
     void undoNullMove(const MoveState& st) noexcept;
     bool move(Move move) noexcept;
 
     // --- Legality & attack queries ---
     bool isLegalPseudoMove(uint8_t fromIndex, uint8_t toIndex, uint8_t fromPiece) const noexcept;
-    bool isSquareAttacked(uint8_t targetIndex, uint8_t byColor, uint8_t excludeSquare = 64) const noexcept;
     // Whether the side of `right` may castle that way now (CASTLINGS[right]).
     bool canCastle(int right) const noexcept;
     bool inCheck(uint8_t color) const noexcept { return checkersTo(color) != 0; }
@@ -183,6 +199,8 @@ public:
     bool isThreefoldRepetition() const noexcept { return countRepetitions() >= 3; }
     int  countRepetitions() const noexcept;
     bool hasInsufficientMaterialDraw() const noexcept;
+    // A malformed FEN loads without kings: the cheap test that it was a chess position.
+    bool hasOneKingEach() const noexcept { return std::popcount(bb[KING][0]) == 1 && std::popcount(bb[KING][1]) == 1; }
 
     // --- State accessors ---
     constexpr uint8_t  getActiveColor() const noexcept   { return activeColor; }
@@ -200,9 +218,31 @@ public:
     // nearest computed ancestor or the Finny table. Must be called with the
     // Board in a consistent state (NNUE::evaluate and the selftest do); const
     // because the accumulator is a cache of board-derived state.
-    void               ensureNnueAccumulatorClean() const noexcept;
+    inline void        ensureNnueAccumulatorClean() const noexcept {
+        if (NNUE::activeNetwork != nullptr && frame(accTop).dirty[0]) ensureNnueAccumulatorCleanSlow();
+    }
     // The current position's accumulator, valid after ensureNnueAccumulatorClean.
     const NNUE::Accumulator& accumulator() const noexcept { return frame(accTop); }
+    // Whether the thread runs on an efficiency core of a hybrid CPU, where the
+    // accumulator kernels prefetch their weight rows (a performance core's
+    // own prefetchers do better without).
+    static bool onEfficiencyCore() noexcept;
+    void setWeightPrefetch(bool on) noexcept { weightPrefetch = on; }
+    // Every square `side` attacks with `occ` as the blockers.
+    uint64_t attackedBy(int side) const noexcept { return attackedBy(side, occupancy); }
+    uint64_t attackedBy(int side, uint64_t occ) const noexcept {
+        constexpr uint64_t FILE_A = 0x0101010101010101ULL;
+        constexpr uint64_t FILE_H = FILE_A << 7;
+        // a8 = 0: a white pawn on sq attacks sq - 9 and sq - 7, a black one sq + 7 and sq + 9.
+        const uint64_t pawns = bb[PAWN][side];
+        uint64_t a = side == 0 ? (((pawns >> 9) & ~FILE_H) | ((pawns >> 7) & ~FILE_A))
+                               : (((pawns << 7) & ~FILE_H) | ((pawns << 9) & ~FILE_A));
+        for (uint64_t p = bb[KNIGHT][side]; p; p &= p - 1) a |= pieces::KNIGHT_ATTACKS[std::countr_zero(p)];
+        for (uint64_t p = bb[BISHOP][side] | bb[QUEEN][side]; p; p &= p - 1) a |= pieces::Bishop::attacks(std::countr_zero(p), occ);
+        for (uint64_t p = bb[ROOK][side] | bb[QUEEN][side]; p; p &= p - 1) a |= pieces::Rook::attacks(std::countr_zero(p), occ);
+        if (bb[KING][side]) a |= pieces::KING_ATTACKS[std::countr_zero(bb[KING][side])];
+        return a;
+    }
 
     // --- FEN ---
     // False on malformed input, and the board is then left as it was.
@@ -218,34 +258,37 @@ public:
 
 private:
     NNUE::Accumulator& frame(int i) const noexcept { return accFrames[static_cast<size_t>(i & (NNUE::ACC_FRAMES - 1))]; }
-    inline void pushAccFrame() noexcept;
-    inline void recordAcc(NNUE::AccDelta delta) noexcept;
+    inline NNUE::Accumulator& pushAccFrame() noexcept;
+    static inline void recordAcc(NNUE::Accumulator& f, NNUE::AccDelta delta) noexcept;
+    // Logs the threats that `piece` on sq takes part in as appearing (Add) or
+    // vanishing, with the board as it stands and the piece on sq.
+    template<bool Add> void recordThreats(NNUE::Accumulator& f, uint8_t piece, uint8_t sq) noexcept;
+    // The same for oldPiece on sq becoming newPiece, with the board after the
+    // move: sq stays occupied, so no line opens.
+    void recordReplacedThreats(NNUE::Accumulator& f, uint8_t oldPiece, uint8_t newPiece, uint8_t sq) noexcept;
+    // row = src + perspective p's threat values of the current position.
+    void computeThreats(int16_t* row, const int16_t* src, int p, int flip) const noexcept;
+    void ensureNnueAccumulatorCleanSlow() const noexcept;
 
     // --- Private helpers: move execution ---
     // Record: doMove logs the change in the new frame; undoMove only pops it.
     inline void set(uint8_t index, piece_id value) noexcept;
-    template<bool Record> inline void addPieceToBB(uint8_t piece, uint8_t index) noexcept;
-    template<bool Record> inline void removePieceFromBB(uint8_t piece, uint8_t index) noexcept;
-    template<bool Record> inline void relocate(uint8_t piece, uint8_t fromIndex, uint8_t toIndex) noexcept;
+    template<bool Record> inline void addPieceToBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
+    template<bool Record> inline void removePieceFromBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
+    template<bool Record> inline void relocate(uint8_t piece, uint8_t fromIndex, uint8_t toIndex, NNUE::Accumulator* f = nullptr) noexcept;
     inline void prepareMoveState(MoveState& st, uint8_t destBefore) const noexcept;
     inline void restoreState(const MoveState& st) noexcept;
     inline void passTurn(bool resetHalfMoves) noexcept;
     template<typename F>
     static inline void visitKind(MoveKind kind, F&& f) noexcept;
-    template<MoveKind Kind>
-    inline void doMoveByKind(MoveState& st, uint8_t moving, uint8_t destBefore, uint8_t fromIndex,
-                             uint8_t toIndex, uint8_t promotionType, uint64_t& key) noexcept;
+    template<bool WithPrefetch>
+    inline void doMoveImpl(const Move& m, MoveState& st, const HashPrefetch& tt) noexcept;
+    template<MoveKind Kind, bool WithPrefetch>
+    inline void doMoveByKind(NNUE::Accumulator& f, MoveState& st, uint8_t moving, uint8_t destBefore, uint8_t fromIndex,
+                             uint8_t toIndex, uint8_t promotionType, uint64_t& key, const HashPrefetch& tt) noexcept;
     template<MoveKind Kind>
     inline void undoMoveByKind(const MoveState& st, uint8_t pieceOnTo, uint8_t fromIndex, uint8_t toIndex) noexcept;
 
-    // --- Private helpers: legality ---
-    [[nodiscard]] inline bool isKingSafeAfterMove(uint8_t movingColor, uint8_t fromIndex,
-                                                   uint8_t toIndex, uint64_t capturedMask) const noexcept;
-    [[nodiscard]] inline bool isKingMoveLegal(uint8_t fromIndex, uint8_t toIndex,
-                                               uint64_t toBit, uint8_t movingColor) const noexcept;
-    template<uint8_t PieceType>
-    [[nodiscard]] inline bool pseudoMoveLegalByType(uint8_t fromIndex, uint8_t toIndex, uint64_t toBit,
-                                                    uint8_t movingColor, uint8_t destPiece) const noexcept;
     // The pieces of `side` on this board that attack sq with `occ` as the blockers.
     uint64_t attackersOf(uint8_t sq, uint8_t side, uint64_t occ) const noexcept {
         return attackersOf(sq, side, occ, [&](int type) { return bb[type][side]; });
@@ -286,6 +329,7 @@ private:
     // pays nothing. Garbage until the first refreshNnueAccumulator(); a cache
     // that the const evaluation paths settle. On the heap: half a MiB.
     int accTop   = 0;   // grows with every move, frame() wraps it
+    bool weightPrefetch = false;
     int accFloor = 0;   // oldest frame of this line: a load, a copy or a refresh
     std::unique_ptr<NNUE::Accumulator[]> accFrames{new NNUE::Accumulator[NNUE::ACC_FRAMES]};
 };
@@ -295,8 +339,5 @@ static_assert(Board::CASTLINGS[0].rookTo == 61 && Board::CASTLINGS[1].between ==
 static_assert(PIECE_LETTERS[Board::PAWN] == 'p' && PIECE_LETTERS[Board::KING | Board::WHITE] == 'K'
            && Move::promotionTypeFromChar('N') == Board::KNIGHT && Move::promotionTypeFromChar('q') == Board::QUEEN
            && Move::promotionTypeFromChar('k') == 0, "piece letters and promotion types follow Board::piece_id");
-
-// FEN piece placement of 64 squares (0 = a8), each a piece letter or '.'.
-std::string placementFen(const std::array<char, 64>& squares);
 
 } // namespace chess

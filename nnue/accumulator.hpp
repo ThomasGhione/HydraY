@@ -1,9 +1,11 @@
 #pragma once
 
-// Dual-perspective NNUE accumulator: v[0] = white's view, v[1] = black's view.
+// Dual-perspective NNUE accumulator: v[0] = white's view, v[1] = black's view,
+// each the sum of the piece and the threat features in one i16 row.
 //
 // Every feature of perspective p depends on the bucket and flip of p's own
-// king, its basis (base = 768 * bucket, flip). Board keeps one accumulator per
+// king, its basis (base = 768 * bucket, flip); a threat feature on the flip
+// alone. Board keeps one accumulator per
 // position along the current line, a frame: doMove pushes a frame holding the
 // move's feature changes, undoMove pops it, and the values are computed only
 // when something reads them, from the nearest computed ancestor under the
@@ -11,6 +13,10 @@
 
 #include <cstdint>
 #include <cstring>
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #include "network.hpp"
 #include "network_deep.hpp"
@@ -24,10 +30,38 @@ struct AccDelta {
     uint8_t piece;
     uint8_t from;   // Add/Remove: the square
     uint8_t to;     // Move only
+
+    // Its feature changes as f(add, piece, square); invert undoes the move.
+    template<typename F>
+    __attribute__((always_inline)) void forEachChange(bool invert, F&& f) const noexcept {
+        f(kind == Add ? !invert : invert, piece, from);
+        if (kind == Move) f(!invert, piece, to);
+    }
 };
+
+// A threat that appears or vanishes with a move, in Board's pieces and squares;
+// the add flag is bit 7 of toAndAdd, so a delta is one 32-bit store.
+struct alignas(4) ThreatDelta {
+    uint8_t attacker;
+    uint8_t from;
+    uint8_t victim;
+    uint8_t toAndAdd;
+
+    static constexpr ThreatDelta make(uint8_t attacker, uint8_t from, uint8_t victim,
+                                      uint8_t to, bool add) noexcept {
+        return {attacker, from, victim, static_cast<uint8_t>(to | (add ? 0x80 : 0))};
+    }
+    [[nodiscard]] constexpr uint8_t to()  const noexcept { return static_cast<uint8_t>(toAndAdd & 0x3f); }
+    [[nodiscard]] constexpr bool    add() const noexcept { return (toAndAdd & 0x80) != 0; }
+};
+static_assert(sizeof(ThreatDelta) == 4);
 
 // A move changes at most four features: a promotion capture.
 inline constexpr int ACC_MAX_DELTAS = 4;
+// Threats change by the dozen. A move that changes more leaves its frame's
+// list at ACC_THREATS_OVERFLOW, and the frames after it start from scratch.
+inline constexpr int ACC_MAX_THREATS = 64;
+inline constexpr uint8_t ACC_THREATS_OVERFLOW = 255;
 // Frames in Board's ring: a power of two, at least MAX_PLY (a search line
 // longer than the ring would overwrite its own ancestors).
 inline constexpr int ACC_FRAMES = 128;
@@ -41,29 +75,10 @@ struct alignas(64) Accumulator {
     uint8_t flip[2];   // 0 or 7 (file mirror), per perspective
     bool    dirty[2];  // true = v[p] not computed for this position yet
     // The move from the previous frame, in the same cache line as the flags.
-    uint8_t  ndelta;
-    AccDelta delta[ACC_MAX_DELTAS];
-
-    // Both perspectives in one traversal of the rows, writing d0/d1 from
-    // s0/s1 (another frame) when From, in place otherwise (s0/s1 unused).
-    // int16 is modular, so the order the contributions are summed in does not
-    // change the result. The accumulator rows never alias the weight rows:
-    // restrict-qualified parameters say so, or GCC versions the loop on
-    // runtime alias checks.
-    template<int NS, int NA, bool From = false>
-    static inline void fusePair(int16_t* __restrict d0, int16_t* __restrict d1,
-                                const int16_t* __restrict s0, const int16_t* __restrict s1,
-                                const int16_t* const (&sub)[2][2],
-                                const int16_t* const (&add)[2][2]) noexcept {
-        for (int i = 0; i < HIDDEN; ++i) {
-            int x0 = From ? s0[i] : d0[i];
-            int x1 = From ? s1[i] : d1[i];
-            for (int k = 0; k < NS; ++k) { x0 -= sub[0][k][i]; x1 -= sub[1][k][i]; }
-            for (int k = 0; k < NA; ++k) { x0 += add[0][k][i]; x1 += add[1][k][i]; }
-            d0[i] = static_cast<int16_t>(x0);
-            d1[i] = static_cast<int16_t>(x1);
-        }
-    }
+    uint8_t     ndelta;
+    AccDelta    delta[ACC_MAX_DELTAS];
+    uint8_t     nthreat;
+    ThreatDelta threatDelta[ACC_MAX_THREATS];
 
     // Weight row for one piece feature under an explicit basis: the live
     // perspectives use their own, the Finny cache rows hold a different one.
@@ -78,61 +93,182 @@ struct alignas(64) Accumulator {
         return activeNetwork->l0w[rowBase + (feat768 ^ rowFlip)];
     }
 
-    // Single-row counterpart of fusePair.
-    template<int NS, int NA, bool From = false>
-    static inline void fuseRows(int16_t* __restrict row, const int16_t* __restrict src,
-                                const int16_t* const* sub, const int16_t* const* add) noexcept {
+    // Starts loading N lines from p: on an efficiency core the rows, spread
+    // over megabytes, arrive too late for the kernel otherwise.
+    template<int N, typename T>
+    __attribute__((always_inline))
+    static inline void prefetchLines([[maybe_unused]] const T* p) noexcept {
+#if defined(__AVX2__)
+        for (int l = 0; l < N; ++l) _mm_prefetch(reinterpret_cast<const char*>(p) + 64 * l, _MM_HINT_T0);
+#endif
+    }
+    // A threat row's first line, and with `second` its next one.
+    __attribute__((always_inline))
+    static inline void prefetchThreatRow(const int8_t* row, bool second) noexcept {
+        prefetchLines<1>(row);
+        if (second) prefetchLines<1>(row + 64);
+    }
+
+#if defined(__AVX2__)
+    __attribute__((always_inline)) static inline __m256i load(const void* p) noexcept {
+        return _mm256_loadu_si256(static_cast<const __m256i*>(p));
+    }
+    template<bool Add>
+    __attribute__((always_inline)) static inline __m256i accum(__m256i acc, __m256i d) noexcept {
+        if constexpr (Add) return _mm256_add_epi16(acc, d);
+        else               return _mm256_sub_epi16(acc, d);
+    }
+
+    // x0..x7 (a tile of 128 i16) +/-= the same tile of every row.
+    template<bool Add>
+    __attribute__((always_inline))
+    static inline void applyWeightList(const int16_t* const* __restrict rows, int n, int b,
+                                       __m256i& x0, __m256i& x1, __m256i& x2, __m256i& x3,
+                                       __m256i& x4, __m256i& x5, __m256i& x6, __m256i& x7) noexcept {
+        int k = 0;
+        for (; k + 1 < n; k += 2) {
+            const int16_t* p0 = rows[k]     + b;
+            const int16_t* p1 = rows[k + 1] + b;
+            auto step2 = [&](__m256i& x, int off) noexcept {
+                // Two rows summed first: half the dependency chain on x.
+                x = accum<Add>(x, _mm256_add_epi16(load(p0 + off), load(p1 + off)));
+            };
+            step2(x0,   0); step2(x1,  16); step2(x2,  32); step2(x3,  48);
+            step2(x4,  64); step2(x5,  80); step2(x6,  96); step2(x7, 112);
+        }
+        if (k < n) {
+            const int16_t* p = rows[k] + b;
+            auto step1 = [&](__m256i& x, int off) noexcept { x = accum<Add>(x, load(p + off)); };
+            step1(x0,   0); step1(x1,  16); step1(x2,  32); step1(x3,  48);
+            step1(x4,  64); step1(x5,  80); step1(x6,  96); step1(x7, 112);
+        }
+    }
+
+    // Threat rows in the layout loadFromMemory gives them: a lane of block j
+    // is 256 * w[16 + i] + w[i] + 128 exactly. r sums the lanes and q their
+    // high bytes, so no row is widened; applyMixedRows takes w[i] back as
+    // r - 256 q - 128 (adds - subs).
+    template<bool Add, bool Prefetch>
+    __attribute__((always_inline))
+    static inline void applyThreatList(const int8_t* const* __restrict rows, int n, int b,
+                                       __m256i (&r)[4], __m256i (&q)[4]) noexcept {
+        if constexpr (Prefetch) {
+            if (b + 128 < HIDDEN)
+                for (int k = 0; k < n; ++k) prefetchLines<2>(rows[k] + b + 128);
+        }
+        int k = 0;
+        for (; k + 1 < n; k += 2)
+            for (int j = 0; j < 4; ++j) {
+                const __m256i w0 = load(rows[k] + b + 32 * j);
+                const __m256i w1 = load(rows[k + 1] + b + 32 * j);
+                r[j] = accum<Add>(r[j], _mm256_add_epi16(w0, w1));
+                q[j] = accum<Add>(q[j], _mm256_add_epi16(_mm256_srai_epi16(w0, 8), _mm256_srai_epi16(w1, 8)));
+            }
+        if (k < n)
+            for (int j = 0; j < 4; ++j) {
+                const __m256i w = load(rows[k] + b + 32 * j);
+                r[j] = accum<Add>(r[j], w);
+                q[j] = accum<Add>(q[j], _mm256_srai_epi16(w, 8));
+            }
+    }
+#endif
+
+    // row += add - sub over rows of i16 piece weights. Any number of rows
+    // costs one pass over row: each tile of it stays in registers while every
+    // row is added in.
+    template<bool Prefetch>
+    static inline void applyRows(int16_t* __restrict row,
+                                 const int16_t* const* __restrict sub, int ns,
+                                 const int16_t* const* __restrict add, int na) noexcept {
+        if (ns == 0 && na == 0) return;
+#if defined(__AVX2__)
+        constexpr int TILE = 128;
+        static_assert(HIDDEN % TILE == 0);
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            if constexpr (Prefetch) {
+                if (b + TILE < HIDDEN) {
+                    for (int k = 0; k < ns; ++k) prefetchLines<4>(sub[k] + b + TILE);
+                    for (int k = 0; k < na; ++k) prefetchLines<4>(add[k] + b + TILE);
+                }
+            }
+            const auto* s = reinterpret_cast<const __m256i*>(row + b);
+            __m256i x0 = _mm256_loadu_si256(s + 0), x1 = _mm256_loadu_si256(s + 1);
+            __m256i x2 = _mm256_loadu_si256(s + 2), x3 = _mm256_loadu_si256(s + 3);
+            __m256i x4 = _mm256_loadu_si256(s + 4), x5 = _mm256_loadu_si256(s + 5);
+            __m256i x6 = _mm256_loadu_si256(s + 6), x7 = _mm256_loadu_si256(s + 7);
+            applyWeightList<false>(sub, ns, b, x0, x1, x2, x3, x4, x5, x6, x7);
+            applyWeightList<true>(add, na, b, x0, x1, x2, x3, x4, x5, x6, x7);
+            auto* d = reinterpret_cast<__m256i*>(row + b);
+            _mm256_storeu_si256(d + 0, x0); _mm256_storeu_si256(d + 1, x1);
+            _mm256_storeu_si256(d + 2, x2); _mm256_storeu_si256(d + 3, x3);
+            _mm256_storeu_si256(d + 4, x4); _mm256_storeu_si256(d + 5, x5);
+            _mm256_storeu_si256(d + 6, x6); _mm256_storeu_si256(d + 7, x7);
+        }
+#else
+        constexpr int TILE = 64;
+        static_assert(HIDDEN % TILE == 0);
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            int16_t x[TILE];
+            for (int i = 0; i < TILE; ++i) x[i] = row[b + i];
+            for (int k = 0; k < ns; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - sub[k][b + i]);
+            for (int k = 0; k < na; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + add[k][b + i]);
+            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
+        }
+#endif
+    }
+
+    // row = src - psub + padd - tsub + tadd in one pass: S and A piece rows
+    // (i16) and any number of threat rows (i8).
+    template<int S, int A, bool Prefetch>
+    static inline void applyMixedRows(int16_t* __restrict row, const int16_t* __restrict src,
+                                      const int16_t* const* psub, const int16_t* const* padd,
+                                      const int8_t* const* __restrict tsub, int tns,
+                                      const int8_t* const* __restrict tadd, int tna) noexcept {
+#if defined(__AVX2__)
+        constexpr int TILE = 128;
+        static_assert(HIDDEN % TILE == 0);
+        const __m256i bias = _mm256_set1_epi16(static_cast<int16_t>(128 * (tna - tns)));
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            if constexpr (Prefetch) {
+                if (b + TILE < HIDDEN) {
+                    for (int k = 0; k < S; ++k) prefetchLines<4>(psub[k] + b + TILE);
+                    for (int k = 0; k < A; ++k) prefetchLines<4>(padd[k] + b + TILE);
+                }
+            }
+            __m256i r[4], q[4];
+            for (int j = 0; j < 4; ++j) r[j] = q[j] = _mm256_setzero_si256();
+            applyThreatList<false, Prefetch>(tsub, tns, b, r, q);
+            applyThreatList<true, Prefetch>(tadd, tna, b, r, q);
+            for (int j = 0; j < 4; ++j) {
+                const int o = b + 32 * j;
+                __m256i lo = _mm256_sub_epi16(_mm256_sub_epi16(r[j], _mm256_slli_epi16(q[j], 8)), bias);
+                __m256i hi = q[j];
+                lo = _mm256_add_epi16(lo, load(src + o));
+                hi = _mm256_add_epi16(hi, load(src + o + 16));
+                for (int k = 0; k < S; ++k) {
+                    lo = _mm256_sub_epi16(lo, load(psub[k] + o));
+                    hi = _mm256_sub_epi16(hi, load(psub[k] + o + 16));
+                }
+                for (int k = 0; k < A; ++k) {
+                    lo = _mm256_add_epi16(lo, load(padd[k] + o));
+                    hi = _mm256_add_epi16(hi, load(padd[k] + o + 16));
+                }
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(row + o), lo);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(row + o + 16), hi);
+            }
+        }
+#else
         for (int i = 0; i < HIDDEN; ++i) {
-            int x = From ? src[i] : row[i];
-            for (int k = 0; k < NS; ++k) x -= sub[k][i];
-            for (int k = 0; k < NA; ++k) x += add[k][i];
+            int x = src[i];
+            for (int k = 0; k < S; ++k) x -= psub[k][i];
+            for (int k = 0; k < A; ++k) x += padd[k][i];
+            for (int k = 0; k < tns; ++k) x -= tsub[k][i];
+            for (int k = 0; k < tna; ++k) x += tadd[k][i];
             row[i] = static_cast<int16_t>(x);
         }
-    }
-
-    // Walks a diff of ns subs and na adds in passes of at most two of each,
-    // calling f.template operator()<S, A>(si, ai) on each pass. The counts are
-    // template parameters so the kernels unroll: runtime bounds measured 50%
-    // slower than replaying the deltas one at a time.
-    template<class F>
-    static inline void forEachPass(int ns, int na, F&& f) noexcept {
-        for (int si = 0, ai = 0; si < ns || ai < na; ) {
-            const int s = (ns - si > 2) ? 2 : ns - si;
-            const int a = (na - ai > 2) ? 2 : na - ai;
-            switch (s * 4 + a) {
-                case 2 * 4 + 2: f.template operator()<2, 2>(si, ai); break;
-                case 2 * 4 + 1: f.template operator()<2, 1>(si, ai); break;
-                case 1 * 4 + 2: f.template operator()<1, 2>(si, ai); break;
-                case 1 * 4 + 1: f.template operator()<1, 1>(si, ai); break;
-                case 2 * 4 + 0: f.template operator()<2, 0>(si, ai); break;
-                case 0 * 4 + 2: f.template operator()<0, 2>(si, ai); break;
-                case 1 * 4 + 0: f.template operator()<1, 0>(si, ai); break;
-                default:        f.template operator()<0, 1>(si, ai); break;
-            }
-            si += s;
-            ai += a;
-        }
-    }
-
-    // Applies a whole feature diff to one row, the first pass reading src (a
-    // different row) when it is given. A refresh changes 5.8 features on
-    // average, so this reads and writes the row about twice instead of six times.
-    static inline void applyRows(int16_t* __restrict row,
-                                 const int16_t* const* sub, int ns,
-                                 const int16_t* const* add, int na,
-                                 const int16_t* src = nullptr) noexcept {
-        if (src != nullptr && ns == 0 && na == 0) {
-            std::memcpy(row, src, HIDDEN * sizeof(int16_t));
-            return;
-        }
-        forEachPass(ns, na, [&]<int S, int A>(int si, int ai) {
-            if (src != nullptr) {
-                fuseRows<S, A, true>(row, src, sub + si, add + ai);
-                src = nullptr;
-            } else {
-                fuseRows<S, A>(row, nullptr, sub + si, add + ai);
-            }
-        });
+#endif
     }
 };
 
