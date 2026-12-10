@@ -1166,7 +1166,6 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
         hr.maxNodes            = runtime.maxNodes;
         hr.nodesSearched       = 0;
         hr.clearInterrupted();
-        hr.softResetHistory();
         slot.board = board;
         slot.result = {};
 
@@ -1181,7 +1180,10 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
         // would stop and idle while the main thread finishes alone. Helpers
         // deepen until the main thread returns, as they do under a clock.
         const int startDepth = 1 + (i & 1);
+        // Each helper halves its own ~2 MB of histories: done here by the main
+        // thread, serially, it cost ~1 ms per move at 8 threads.
         helpers.emplace_back([&slot, startDepth] {
+            slot.runtime.softResetHistory();
             slot.result = runIterativeDeepening(slot.board, slot.runtime, startDepth, MAX_ITERATION_DEPTH);
         });
     }
