@@ -19,12 +19,14 @@ Pick the first line that describes your CPU:
 
 | Build | CPU | Speed |
 |---|---|---|
-| `x86-64-v3-vnni` | AVX-VNNI: Intel 12th gen and later, AMD Zen 5 | 1.30 |
+| `x86-64-v3-vnni` | AVX-VNNI: Intel 12th gen and later, AMD Zen 5 | 1.11 |
 | `x86-64-v3` | AVX2 + BMI2: Intel Haswell and later, AMD Zen 3 and Zen 4 | 1.00 |
-| `x86-64-v3-nobmi2` | AVX2: AMD Zen 1 and Zen 2, whose PEXT is very slow | 0.88 |
-| `x86-64-v2` | SSE4.2 + POPCNT, for older CPUs | 0.35 |
+| `x86-64-v3-nobmi2` | AVX2: AMD Zen 1 and Zen 2, whose PEXT is very slow | 0.89 |
+| `x86-64-v2` | SSE4.2 + POPCNT, for older CPUs | 0.16 |
 
-Speed is nodes per second relative to `x86-64-v3`, measured on one Intel core.
+Speed is nodes per second relative to `x86-64-v3`, measured on one Intel core
+(5.0.0, bench 12). The threat inputs need AVX2 to be fast: `x86-64-v2` is about
+six times slower.
 All four search the same tree: a fixed-depth search visits the same nodes on
 every build.
 
