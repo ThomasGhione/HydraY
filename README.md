@@ -241,11 +241,13 @@ its 95% band, a ladder and the standings, each engine's row against ours.
 
 ## NNUE Evaluation
 
-The evaluator is a quantised neural network: a `(768x4kb_hm -> 1024)*2`
-dual-perspective accumulator, pairwise-multiplied and run through a
-`1024 -> 16 -> 1` hidden layer with SCReLU, 8 output buckets. Inputs are
-king-bucketed and horizontally mirrored, so each perspective is indexed by its
-own king square;
+The evaluator is a quantised neural network: a
+`(768x4kb_hm + 63,554 threats -> 768)*2` dual-perspective accumulator,
+pairwise-multiplied and run through a `768 -> 16 -> 1` hidden layer with
+SCReLU, 8 output buckets. Threat inputs (since 5.0.0) encode which piece
+attacks or defends which, with i8 weights summed into the same accumulator as
+the pieces. Piece inputs are king-bucketed and horizontally mirrored, so each
+perspective is indexed by its own king square;
 a king move crossing a bucket boundary triggers a lazy refresh of that
 perspective, absorbed by a thread-local Finny table. Trained with
 [bullet](https://github.com/jw1912/bullet) on self-play data. The first net
