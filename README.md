@@ -69,6 +69,14 @@ NNUE-specific modes (see the NNUE section below):
 ./chess nnue-selftest <net.nnue>                                # verify accumulator correctness
 ```
 
+Search fingerprint: the bench6 positions to a fixed depth on one thread. The
+total node count is deterministic on every machine; the last line,
+`<nodes> nodes <nps> nps`, is what OpenBench reads.
+
+```sh
+./chess bench [depth]                # default depth 14; bench 12 = engine_driver.sh bench6
+```
+
 Move-generation diagnostics (see Testing below):
 
 ```sh
@@ -93,6 +101,9 @@ binary may not start on another CPU: `make prod ARCH=-march=x86-64-v3` builds a
 portable one. Object files go to `output/` so incremental builds stay fast.
 `make release` hides the tuning options (`-DHYDRAY_RELEASE`); every other build
 keeps them for the scripts in `tuning/`.
+`make EXE=<name> [CXX=...] [EVALFILE=<net>]` is the OpenBench build: a
+production binary named `<name>`, with `<net>` embedded instead of
+`nnue/net/hydray.nnue` when given.
 
 ## Testing
 
@@ -230,11 +241,13 @@ its 95% band, a ladder and the standings, each engine's row against ours.
 
 ## NNUE Evaluation
 
-The evaluator is a quantised neural network: a `(768x4kb_hm -> 1024)*2`
-dual-perspective accumulator, pairwise-multiplied and run through a
-`1024 -> 16 -> 1` hidden layer with SCReLU, 8 output buckets. Inputs are
-king-bucketed and horizontally mirrored, so each perspective is indexed by its
-own king square;
+The evaluator is a quantised neural network: a
+`(768x4kb_hm + 63,554 threats -> 768)*2` dual-perspective accumulator,
+pairwise-multiplied and run through a `768 -> 16 -> 1` hidden layer with
+SCReLU, 8 output buckets. Threat inputs (since 5.0.0) encode which piece
+attacks or defends which, with i8 weights summed into the same accumulator as
+the pieces. Piece inputs are king-bucketed and horizontally mirrored, so each
+perspective is indexed by its own king square;
 a king move crossing a bucket boundary triggers a lazy refresh of that
 perspective, absorbed by a thread-local Finny table. Trained with
 [bullet](https://github.com/jw1912/bullet) on self-play data. The first net
@@ -243,8 +256,12 @@ handcrafted evaluator (SPRT, LOS 100%); later nets are validated against the
 previous release instead.
 
 - The net ships **embedded in the binary** (`nnue/net/hydray.nnue` via
-  `.incbin`) and is activated at startup. To ship a new net, replace that file
-  and rebuild.
+  `.incbin`) and is activated at startup. The file is not in git: `make`
+  downloads it from the Hugging Face bucket
+  [ThomasGhione/hydray-net](https://huggingface.co/buckets/ThomasGhione/hydray-net)
+  as named by `nnue/net/hydray.nnue.sha256`. To ship a new net run
+  `script/net.sh push <file.nnue>` (needs `HF_TOKEN` and the `hf` CLI), commit
+  the updated `.sha256`, and rebuild.
 - The UCI option `EvalFile` loads an external `.nnue` file instead - useful
   for A/B-testing candidate nets without rebuilding.
 - The accumulator is updated incrementally in the board's piece add/remove

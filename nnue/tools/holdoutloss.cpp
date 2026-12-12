@@ -34,7 +34,7 @@
 //   - the running loss is a mean taken while the net was still moving, so it
 //     sits slightly above the final net's loss on the same data.
 
-#include "fen_accumulator.hpp"
+#include "position.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -45,7 +45,8 @@ using namespace NNUE::Deep::tools;
 
 namespace {
 
-// Single-layer quantised.bin: (768x4kb_hm -> 1024)x2 -> 8, SCReLU. Same l0 as
+// Single-layer quantised.bin: (768x4kb_hm -> HIDDEN)x2 -> 8, SCReLU (the nets that
+// exist are 1024 wide; the 768 wide branch keeps the format only). Same l0 as
 // the deep format, so the accumulator is shared; only the output layer differs.
 // Layout and arithmetic transcribed from sanity.rs, the oracle for this format.
 //
@@ -67,7 +68,8 @@ struct alignas(64) ShallowNet {
 constexpr size_t SHALLOW_PAYLOAD_BYTES =
     sizeof(int16_t) * (SHALLOW_INPUT_BUCKETS * INPUTS * HIDDEN + HIDDEN
                        + SHALLOW_OUTPUT_BUCKETS * 2 * HIDDEN + SHALLOW_OUTPUT_BUCKETS);
-static_assert(SHALLOW_PAYLOAD_BYTES == 6'326'288);
+static_assert(HIDDEN != 1024 || SHALLOW_PAYLOAD_BYTES == 6'326'288);
+static_assert(HIDDEN != 768 || SHALLOW_PAYLOAD_BYTES == 4'744'720);
 
 int32_t shallowHalf(const int16_t* acc, const int16_t* w) noexcept {
     int32_t s = 0;
@@ -164,7 +166,9 @@ void scanRange(const Evaluator& ev, const std::string& path, const Options& opt,
 
         for (size_t i = 0; i < got; ++i) {
             const Record& r = buf[i];
-            const int bucket = accumulateRecord(*ev.l0, r, accUs.data(), accThem.data());
+            const NormPos pos = recordToNormPos(r);
+            accumulatePos(*ev.l0, nullptr, pos, accUs.data(), accThem.data());
+            const int bucket = pos.outBucket;
             const int32_t cp = ev.eval(accUs.data(), accThem.data(), bucket);
 
             const double target = opt.blend * (static_cast<double>(r.result) / 2.0)
@@ -187,38 +191,6 @@ void scanRange(const Evaluator& ev, const std::string& path, const Options& opt,
     }
 }
 
-// FEN of the stored position, for --selfcheck and for eyeballing against
-// `./chess datagen-dump`. Transcribed from bulletformat.hpp::recordToFen.
-std::string recordToFen(const Record& r) {
-    static constexpr char PIECE_CHARS[16] = {
-        'P', 'N', 'B', 'R', 'Q', 'K', '?', '?',
-        'p', 'n', 'b', 'r', 'q', 'k', '?', '?'
-    };
-    char squares[64] = {};
-    uint64_t occ = r.occ;
-    int idx = 0;
-    while (occ != 0) {
-        const int sq = std::countr_zero(occ);
-        occ &= occ - 1;
-        squares[sq] = PIECE_CHARS[(r.pcs[idx / 2] >> (4 * (idx & 1))) & 0xF];
-        ++idx;
-    }
-    std::string fen;
-    for (int rank = 7; rank >= 0; --rank) {
-        int run = 0;
-        for (int file = 0; file < 8; ++file) {
-            const char c = squares[rank * 8 + file];
-            if (c == '\0') { ++run; continue; }
-            if (run > 0) { fen += static_cast<char>('0' + run); run = 0; }
-            fen += c;
-        }
-        if (run > 0) fen += static_cast<char>('0' + run);
-        if (rank > 0) fen += '/';
-    }
-    fen += " w - - 0 1";
-    return fen;
-}
-
 // Holds the record decoder against the FEN path already validated by deepcheck
 // and reorder, and the SIMD forward against the scalar one. A silent decoder
 // bug would move the loss by exactly the amount we are trying to measure.
@@ -226,13 +198,15 @@ bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
     std::ifstream in(path, std::ios::binary);
     if (!in) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
 
-    std::vector<int16_t> accUs(HIDDEN), accThem(HIDDEN), fenUs, fenThem;
+    std::vector<int16_t> accUs(HIDDEN), accThem(HIDDEN), fenUs(HIDDEN), fenThem(HIDDEN);
     Record r{};
     for (uint64_t i = 0; i < n; ++i) {
         in.read(reinterpret_cast<char*>(&r), sizeof(r));
         if (in.gcount() != sizeof(r)) break;
 
-        const int bucket = accumulateRecord(*ev.l0, r, accUs.data(), accThem.data());
+        const NormPos pos = recordToNormPos(r);
+        accumulatePos(*ev.l0, nullptr, pos, accUs.data(), accThem.data());
+        const int bucket = pos.outBucket;
         const int32_t simd = ev.eval(accUs.data(), accThem.data(), bucket);
         if (ev.deep != nullptr) {
             const int32_t scal = forwardScalar(*ev.deep, accUs.data(), accThem.data(), bucket);
@@ -243,14 +217,15 @@ bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
             }
         }
 
-        const std::string fen = recordToFen(r);
-        int fenBucket = 0;
-        if (!accumulate(*ev.l0, fen, fenUs, fenThem, fenBucket)) {
+        const std::string fen = NNUE::recordToFen(r);
+        NormPos fenPos;
+        if (!parseFenNormPos(fen, fenPos)) {
             std::fprintf(stderr, "record %llu: FEN path rejected '%s'\n",
                          static_cast<unsigned long long>(i), fen.c_str());
             return false;
         }
-        if (fenBucket != bucket || fenUs != accUs || fenThem != accThem) {
+        accumulatePos(*ev.l0, nullptr, fenPos, fenUs.data(), fenThem.data());
+        if (fenPos.outBucket != bucket || fenUs != accUs || fenThem != accThem) {
             std::fprintf(stderr, "record %llu: record decoder disagrees with the FEN path\n%s\n",
                          static_cast<unsigned long long>(i), fen.c_str());
             return false;
@@ -308,14 +283,14 @@ int main(int argc, char** argv) {
 
         // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
         // net, consecutive rows share a head but still split the piece counts.
-        if (bucketsForFileSize(netBytes) != 0) {
-            if (!loadFromFile(netPath.c_str(), net)) {
-                std::fprintf(stderr, "cannot load deep net: %s\n", netPath.c_str());
+        if (layoutForFileSize(netBytes).buckets != 0) {
+            if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
+                std::fprintf(stderr, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
                 return 1;
             }
             ev.l0 = &net;
             ev.deep = &net;
-            std::printf("format:  deep (1024 -> 16 -> 1, %d output buckets)\n", net.fileBuckets);
+            std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
         } else if (netBytes >= SHALLOW_PAYLOAD_BYTES && netBytes < SHALLOW_PAYLOAD_BYTES + 64) {
             // The king-bucket map is compiled in, so a build whose map has a
             // different number of buckets cannot read these nets at all: it
@@ -341,8 +316,8 @@ int main(int argc, char** argv) {
             std::printf("format:  single layer (1024 -> 1)\n");
         } else {
             std::fprintf(stderr, "%s: %zu bytes is no known format (%zu or %zu deep, %zu single)\n",
-                         netPath.c_str(), netBytes, fileBytes(OUTPUT_BUCKETS),
-                         fileBytes(LEGACY_OUTPUT_BUCKETS), SHALLOW_PAYLOAD_BYTES);
+                         netPath.c_str(), netBytes, fileBytes(OUTPUT_BUCKETS, false),
+                         fileBytes(LEGACY_OUTPUT_BUCKETS, false), SHALLOW_PAYLOAD_BYTES);
             return 1;
         }
     }

@@ -2,7 +2,7 @@
 
 // The quantised network:
 //
-//   (768x4kb_hm -> 1024)x2 -> pairwise -> 1024 -> 16 -> 1
+//   (768x4kb_hm + threats -> H)x2 -> pairwise -> H -> 16 -> 1,   H = HIDDEN
 //
 // The feature space and l0 are in network.hpp, all that board.hpp needs. One
 // hidden layer: trainer_deep.rs says why not bullet's 16->32->1 example. The
@@ -12,22 +12,24 @@
 // FILE LAYOUT (little-endian, padded to 64 B with "bullet" repeated), OB =
 // output buckets:
 //
-//   l0w [4*768][1024]  i16  QA=255   (factoriser already folded in at save)
-//   l0b [1024]         i16  QA
-//   l1w [OB][16][1024] i8   QB=64    (transposed: each bucket contiguous)
-//   l1b [OB][16]       f32  real scale
-//   l2w [OB][1][16]    f32
-//   l2b [OB]           f32
-//   OB = 16: payload and file 6,557,760 B (no padding)
-//   OB = 8:  payload 6,425,632 B, file 6,425,664 B
+//   l0w [4*768][H]  i16  QA=255   (factoriser already folded in at save)
+//   l0b [H]         i16  QA
+//   l1w [OB][16][H] i8   QB=64    (transposed: each bucket contiguous)
+//   l1b [OB][16]    f32  real scale
+//   l2w [OB][1][16] f32
+//   l2b [OB]        f32
+//   l0t [63554][H]  i8   QA=255   (threat inputs, threats.hpp; absent in older nets)
+//   (payload sizes: the static_asserts below)
 //
-// Both are loaded. An 8-bucket file gives each of its heads the two 16-bucket
-// slots it covers, which computes exactly the function it was trained as.
+// All four are loaded. An 8-bucket file gives each of its heads the two
+// 16-bucket slots it covers, and a file without threats gets zero threat
+// weights: both compute exactly the function they were trained as.
 //
 // ARITHMETIC (must match sanity_deep.rs line for line):
 //
+//   acc[i] = pieces[i] + threats[i]              one i16 accumulator, modular
 //   c[i] = clamp(acc[i], 0, QA)                  QA scale, fits in u8
-//   p[j] = c[j] * c[j+512] / QA                  TRUNCATING INTEGER division
+//   p[j] = c[j] * c[j+H/2] / QA                  TRUNCATING INTEGER division
 //   z[o] = SUM(p[i] * l1w[o][i]) / (QA*QB) + l1b[o]   FLOAT division
 //   a[o] = clamp(z[o], 0, 1)^2                   SCReLU in float
 //   y    = SUM a[o]*l2w[o] + l2b                 linear
@@ -40,7 +42,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "../huge_pages.hpp"
 #include "network.hpp"
+#include "threats.hpp"
 
 namespace NNUE::Deep {
 
@@ -64,6 +68,7 @@ inline constexpr int32_t SCALE = 400;
 // concatenated), not 2*HIDDEN -- which is why the layer is cheap.
 inline constexpr int PAIRWISE_OUT = HIDDEN / 2;
 static_assert(2 * PAIRWISE_OUT == HIDDEN, "pairwise needs an even HIDDEN");
+static_assert(PAIRWISE_OUT % 32 == 0, "the vectorised pairwise pass works in blocks of 32");
 
 struct alignas(64) NetworkDeep {
     int16_t l0w[INPUT_BUCKETS * INPUTS][HIDDEN];
@@ -97,9 +102,15 @@ struct alignas(64) NetworkDeep {
     // that pads the non-zero list to a multiple of four.
     alignas(64) int8_t l1wT[OUTPUT_BUCKETS][HIDDEN / 4 + 1][L1_SIZE * 4];
 
+    // [THREAT_FEATURES][HIDDEN], read at a few scattered rows per move: on huge
+    // pages, and zero when the file has none.
+    HugePageArray<int8_t> l0t;
+
     // How many output buckets the loaded file had (OUTPUT_BUCKETS or
-    // LEGACY_OUTPUT_BUCKETS). Not in the file either.
+    // LEGACY_OUTPUT_BUCKETS), and whether it had threat weights. Not in the
+    // file either.
     int fileBuckets = 0;
+    bool fileThreats = false;
 
     // y -> centipawns. SCALE gives the net's own (training) units; the engine
     // sets it per net so that every net speaks the reference unit (nnue.cpp).
@@ -114,51 +125,62 @@ inline constexpr int PACKUS_MAP[32] = {
      8,  9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31,
 };
 
+inline constexpr size_t THREAT_BYTES = static_cast<size_t>(THREAT_FEATURES) * HIDDEN * sizeof(int8_t);
+
 // Payload size on disk, independent of the struct's padding: this is what the
 // loader must read, and it has to be computed from the fields rather than from
 // sizeof(NetworkDeep), which alignas can inflate.
-[[nodiscard]] constexpr size_t payloadBytes(int buckets) noexcept {
+[[nodiscard]] constexpr size_t payloadBytes(int buckets, bool threats) noexcept {
     const auto ob = static_cast<size_t>(buckets);
     return static_cast<size_t>(INPUT_BUCKETS) * INPUTS * HIDDEN * sizeof(int16_t)
          + static_cast<size_t>(HIDDEN) * sizeof(int16_t)
          + ob * L1_SIZE * HIDDEN * sizeof(int8_t)
          + ob * L1_SIZE * sizeof(float)
          + ob * L1_SIZE * sizeof(float)
-         + ob * sizeof(float);
+         + ob * sizeof(float)
+         + (threats ? THREAT_BYTES : 0);
 }
 // bullet pads the payload to 64 B, and adds nothing when it is already a multiple.
-[[nodiscard]] constexpr size_t fileBytes(int buckets) noexcept {
-    return (payloadBytes(buckets) + 63) / 64 * 64;
+[[nodiscard]] constexpr size_t fileBytes(int buckets, bool threats) noexcept {
+    return (payloadBytes(buckets, threats) + 63) / 64 * 64;
 }
-// The output-bucket count of a file of `size` bytes, 0 if it is neither layout.
-[[nodiscard]] constexpr int bucketsForFileSize(size_t size) noexcept {
-    return size == fileBytes(OUTPUT_BUCKETS)        ? OUTPUT_BUCKETS
-         : size == fileBytes(LEGACY_OUTPUT_BUCKETS) ? LEGACY_OUTPUT_BUCKETS
-                                                    : 0;
+// The layout of a file of `size` bytes; buckets is 0 if it is none of them.
+struct FileLayout {
+    int buckets = 0;
+    bool threats = false;
+};
+[[nodiscard]] constexpr FileLayout layoutForFileSize(size_t size) noexcept {
+    for (const int buckets : {OUTPUT_BUCKETS, LEGACY_OUTPUT_BUCKETS})
+        for (const bool threats : {true, false})
+            if (size == fileBytes(buckets, threats)) return {buckets, threats};
+    return {};
 }
-static_assert(payloadBytes(OUTPUT_BUCKETS) == 6'557'760, "layout changed: update sanity_deep.rs");
-static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS) == 6'425'632, "legacy layout changed");
+// The nets of the 1024 and the 768 wide branch.
+static_assert(payloadBytes(OUTPUT_BUCKETS, false) == (HIDDEN == 1024 ? 6'557'760 : 4'918'848),
+              "layout changed: update sanity_deep.rs");
+static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, false) == (HIDDEN == 1024 ? 6'425'632 : 4'819'488),
+              "legacy layout changed");
+static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, true) == (HIDDEN == 1024 ? 71'504'928 : 53'628'960),
+              "threat layout changed: update sanity_deep.rs");
 
-// Scalar forward, from the two perspectives' accumulators to the evaluation in
-// centipawns. The correctness reference for the vectorised version.
+// Scalar forward, from the two perspectives' accumulators to the evaluation
+// in centipawns. The correctness reference for the vectorised version.
 [[nodiscard]] int32_t forwardScalar(const NetworkDeep& net,
-                                    const int16_t* accStm,
-                                    const int16_t* accNtm,
+                                    const int16_t* accStm, const int16_t* accNtm,
                                     int outputBucket) noexcept;
 
 // The same function, vectorised. It MUST return the same value as
 // forwardScalar for every input: it is an optimisation, not a different net.
 [[nodiscard]] int32_t forwardSimd(const NetworkDeep& net,
-                                  const int16_t* accStm,
-                                  const int16_t* accNtm,
+                                  const int16_t* accStm, const int16_t* accNtm,
                                   int outputBucket) noexcept;
 
 // Whether the binary has AVX-VNNI (vpdpbusd). Without it forwardSimd takes an
 // exact i16-lane path that costs twice the instructions in l1.
 [[nodiscard]] bool hasVnniPath() noexcept;
 
-// Loads a quantised.bin in either layout above, and builds the derived tables
-// (l1w16, l1wT). False if the size or the padding is wrong.
+// Loads a quantised.bin in any layout above, and builds the derived tables
+// (l1w16, l1wT). False if the size or the padding is wrong, or out of memory.
 [[nodiscard]] bool loadFromFile(const char* path, NetworkDeep& net) noexcept;
 [[nodiscard]] bool loadFromMemory(const unsigned char* data, size_t size,
                                   NetworkDeep& net) noexcept;

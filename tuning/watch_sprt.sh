@@ -36,9 +36,9 @@ fi
 
 show() {
     local block
-    block=$(grep -nE "^Results of|^Elo:|^LOS:|^Games:|^LLR:" "${log}" | tail -5)
+    block=$(grep -anE "^Results of|^Elo:|^LOS:|^Games:|^LLR:" "${log}" | tail -5)
     if [[ -z "${block}" ]]; then
-        echo "$(date +%H:%M:%S)  ${log##*/}: no result block yet ($(grep -c '^Started game' "${log}" 2>/dev/null || echo 0) games started)"
+        echo "$(date +%H:%M:%S)  ${log##*/}: no result block yet ($(grep -ac '^Started game' "${log}" 2>/dev/null || echo 0) games started)"
         return
     fi
 
@@ -46,12 +46,12 @@ show() {
     # The result line is "Elo: X +/- Y, nElo: Z +/- W" -- take the field BEFORE
     # the comma. Trailing-colon matching silently reports nElo as Elo, which
     # reads ~1.6x larger and has already caused one misreported result.
-    elo=$(grep '^Elo:'   "${log}" | tail -1 | sed 's/^Elo: //; s/,.*//')
-    nelo=$(grep '^Elo:'  "${log}" | tail -1 | sed 's/.*nElo: //')
-    los=$(grep '^LOS:'   "${log}" | tail -1 | sed 's/LOS: //; s/,.*//')
-    games=$(grep '^Games:' "${log}" | tail -1 | sed 's/Games: //')
-    llr=$(grep '^LLR:'   "${log}" | tail -1 | sed 's/LLR: //')
-    ptnml=$(grep '^Ptnml' "${log}" | tail -1)
+    elo=$(grep -a '^Elo:'   "${log}" | tail -1 | sed 's/^Elo: //; s/,.*//')
+    nelo=$(grep -a '^Elo:'  "${log}" | tail -1 | sed 's/.*nElo: //')
+    los=$(grep -a '^LOS:'   "${log}" | tail -1 | sed 's/LOS: //; s/,.*//')
+    games=$(grep -a '^Games:' "${log}" | tail -1 | sed 's/Games: //')
+    llr=$(grep -a '^LLR:'   "${log}" | tail -1 | sed 's/LLR: //')
+    ptnml=$(grep -a '^Ptnml' "${log}" | tail -1)
 
     echo "=== ${log##*/}  @ $(date +%H:%M:%S) ==="
     echo "  Elo   : ${elo}       <- this is the Elo"

@@ -1,5 +1,10 @@
-// HydraY NNUE: the deep net, (768x4kb_hm -> 1024)x2 -> pairwise -> 1024 -> 16 -> 1,
+// HydraY NNUE: the deep net, (768x4kb_hm + threats -> 768)x2 -> pairwise -> 768 -> 16 -> 1,
 // with material-count output buckets on BOTH layers after the feature transformer.
+//
+// THREAT INPUTS (../threats.rs): 63,554 more features, "piece a on s attacks
+// piece v on t", summed into the same 768 accumulator. Their weights l0t are a
+// matrix of their own: no factoriser, a clip of ±127/QA and a save in i8, so
+// that the engine's accumulator still sees QA-scaled values.
 //
 // One hidden layer, not bullet's 16 -> 32 -> 1 example: the second layer costs
 // little but was never validated on a net this size. Adapted from bullet
@@ -8,8 +13,8 @@
 //
 // Two choices come with the architecture and are not free:
 //   1. CReLU on the feature transformer, with the pairwise product of its two
-//      halves supplying the quadratic term and halving the width (1024 -> 512 per
-//      perspective), so l1's input is 1024 and not 2048;
+//      halves supplying the quadratic term and halving the width (768 -> 384 per
+//      perspective), so l1's input is 768 and not 1536;
 //   2. init_with_effective_input_size(32): fan-in 32 (the active features per
 //      position), the right init for sparse inputs.
 //
@@ -20,15 +25,16 @@
 //
 // QUANTISED FILE LAYOUT (little-endian, save_format order), OB = output buckets:
 //
-//   l0w  [4*768][1024]  i16  QA=255   (factoriser folded in)
-//   l0b  [1024]         i16  QA=255
-//   l1w  [OB][16][1024] i8   QB=64    (transposed: each bucket contiguous)
+//   l0w  [4*768][768]   i16  QA=255   (factoriser folded in)
+//   l0b  [768]          i16  QA=255
+//   l1w  [OB][16][768]  i8   QB=64    (transposed: each bucket contiguous)
 //   l1b  [OB][16]       f32
 //   l2w  [OB][1][16]    f32           (transposed)
 //   l2b  [OB]           f32
+//   l0t  [63554][768]   i8   QA=255
 //
-//   OB = 16: 6,557,760 B (a multiple of 64: bullet adds no padding)
-//   OB = 8:  6,425,632 B, padded to 6,425,664
+//   OB = 16: 53,728,320 B (a multiple of 64: bullet adds no padding)
+//   OB = 8:  53,628,960 B, padded to 53,628,992
 //
 // Only l0 and l1w are quantised; the 16 -> 1 tail stays float. sanity_deep.rs is
 // the reference reader, and the C++ must agree with it byte for byte.
@@ -45,10 +51,14 @@
 // RECIPE: read from the environment at run time, so one build trains every arm of
 // a recipe test. Each variable left unset keeps the recipe of the 4.2.0 net, and
 // every stage of a run must see the same values (the notebook passes them).
-//   HYDRAY_LR=step|cosine   step: x0.1 at superbatches/2 (default); cosine: down to
-//                           HYDRAY_LR_FINAL at the last superbatch
+//   HYDRAY_LR=step|cosine|steps
+//                           step: x0.1 at superbatches/2 (default); cosine: down to
+//                           HYDRAY_LR_FINAL at the last superbatch; steps: piecewise
+//                           constant schedule read from HYDRAY_LR_STEPS
 //   HYDRAY_LR_START         default 0.001
 //   HYDRAY_LR_FINAL         cosine only, default HYDRAY_LR_START * 0.3^5 (bullet's examples)
+//   HYDRAY_LR_STEPS         steps only, comma-separated `after_sb:lr` pairs in strictly
+//                           increasing superbatch order (e.g. `60:0.0001,240:0.00003`)
 //   HYDRAY_WARMUP           batches of LR warmup in superbatch 1 (bullet's lr::Warmup), default 0
 //   HYDRAY_WDL              weight of the game result in the target, default 0.3
 //   HYDRAY_EVAL_SCALE       sigmoid scale of the labels, default 400
@@ -56,7 +66,8 @@
 //   HYDRAY_L1B_INIT         initial l1 bias, default 0 (bullet zeroes it)
 //   HYDRAY_FLOAT_CLIP       weight clip of the float tail l1b, l2w, l2b; default
 //                           bullet's 1.98, which only the quantised layers need
-//   HYDRAY_INIT_NET         start from this quantised net (same layout) instead of
+//   HYDRAY_INIT_NET         start from this quantised net (same layout, or one
+//                           without threats: l0t starts at zero) instead of
 //                           random weights; the run checks it evaluates the same
 //   HYDRAY_REVIVE=1         with HYDRAY_INIT_NET: re-initialise its dead l1 neurons
 //                           (bias HYDRAY_L1B_INIT, default 0.1), see sanity_deep.rs
@@ -66,7 +77,7 @@
 // QAT: bullet's faux_quantise puts a value on the grid of step 1/q in the forward
 // and passes the gradient through unchanged (straight-through). Four places, the
 // four roundings of network_deep.hpp: l0's saved weight (l0w + l0f, which is what
-// the save rounds) and l0b to 1/QA, the pairwise product truncated to 1/QA (the
+// the save rounds), l0t and l0b to 1/QA, the pairwise product truncated to 1/QA (the
 // engine's integer division, nudged by half a step of the float error margin),
 // l1w to 1/QB. The tail stays float. Measured on antidead-160sb, 600k holdout
 // positions, float checkpoint against the engine: l1w rounding 14.8 cp rms, l0
@@ -75,7 +86,8 @@
 use bullet_compiler::tensor::TValue;
 use bullet_lib::{
     game::{
-        inputs::{get_num_buckets, ChessBucketsMirrored},
+        formats::bulletformat::ChessBoard,
+        inputs::{get_num_buckets, ChessBucketsMirrored, SparseInputType},
         outputs::MaterialCount,
     },
     nn::{
@@ -94,8 +106,10 @@ use bullet_lib::{
 #[allow(dead_code)]
 #[path = "sanity_deep.rs"]
 mod sanity_deep;
+use sanity_deep::threats;
 
-const HIDDEN_SIZE: usize = 1024;
+// The width lives in sanity_deep.rs, the oracle; the engine's HIDDEN (network.hpp) must match.
+const HIDDEN_SIZE: usize = sanity_deep::HIDDEN;
 // Width of the hidden layer; the forward's cost scales linearly with it.
 const L1_SIZE: usize = 16;
 const OUTPUT_BUCKETS: usize = match option_env!("HYDRAY_OUTPUT_BUCKETS") {
@@ -123,6 +137,61 @@ const BUCKET_LAYOUT: [usize; 32] = [
     3, 3, 3, 3,
 ];
 const INPUT_BUCKETS: usize = get_num_buckets(&BUCKET_LAYOUT);
+const PIECE_INPUTS: usize = 768 * INPUT_BUCKETS;
+
+// The piece features of ChessBucketsMirrored, then the threat features from
+// PIECE_INPUTS on. bullet takes the features of the two perspectives in pairs:
+// their threat counts are always equal (a pair of pieces that attack each other
+// is one feature in each perspective, if not always the same one).
+#[derive(Clone, Copy)]
+struct Inputs(ChessBucketsMirrored);
+
+impl SparseInputType for Inputs {
+    type RequiredDataType = ChessBoard;
+
+    fn num_inputs(&self) -> usize {
+        PIECE_INPUTS + threats::FEATURES
+    }
+
+    fn max_active(&self) -> usize {
+        32 + threats::MAX_ACTIVE
+    }
+
+    fn map_features<F: FnMut(usize, usize)>(&self, pos: &ChessBoard, mut f: F) {
+        self.0.map_features(pos, &mut f);
+        let mut lists = [[0usize; threats::MAX_ACTIVE]; 2];
+        let mut counts = [0usize; 2];
+        // The record is stored from the side to move, the opponent's king already in
+        // the opponent's own view.
+        for (i, stm) in [true, false].into_iter().enumerate() {
+            let ksq = if stm { pos.our_ksq() } else { pos.opp_ksq() };
+            let to_view = if stm { 0 } else { 56 } ^ if ksq % 8 > 3 { 7 } else { 0 };
+            let mut board = [threats::NONE; 64];
+            let mut occ = 0u64;
+            for (piece, sq) in pos.into_iter() {
+                let sq = usize::from(sq) ^ to_view;
+                board[sq] = (usize::from((piece & 8 != 0) == stm) * 6 + usize::from(piece & 7)) as u8;
+                occ |= 1 << sq;
+            }
+            threats::map(&board, occ, |feature| {
+                lists[i][counts[i]] = feature;
+                counts[i] += 1;
+            });
+        }
+        assert_eq!(counts[0], counts[1], "threat counts differ between the perspectives");
+        for k in 0..counts[0] {
+            f(PIECE_INPUTS + lists[0][k], PIECE_INPUTS + lists[1][k]);
+        }
+    }
+
+    fn shorthand(&self) -> String {
+        format!("{}+threats", self.0.shorthand())
+    }
+
+    fn description(&self) -> String {
+        "King bucketed, mirrored piece inputs with threat inputs".to_string()
+    }
+}
 
 const SANITY_FENS: [(&str, &str); 5] = [
     ("startpos (w)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"),
@@ -139,12 +208,67 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     }
 }
 
-// Both delegate to bullet: Step is the 4.2.0 recipe, Cosine bullet's own default
-// for this architecture (examples/progression/4_multi_layer.rs).
+/// Piecewise-constant LR schedule switching after each `(after_sb, lr)` boundary.
+#[derive(Clone, Debug)]
+struct MultiStepLR {
+    start: f32,
+    drops: Vec<(usize, f32)>,
+}
+
+impl MultiStepLR {
+    fn parse(start: f32, spec: &str) -> Self {
+        let trimmed = spec.trim();
+        assert!(!trimmed.is_empty(), "HYDRAY_LR=steps requires HYDRAY_LR_STEPS=sb:lr,...");
+        let mut drops = Vec::new();
+        let mut prev_sb = 0usize;
+        for part in trimmed.split(',') {
+            let (sb_str, lr_str) = part
+                .trim()
+                .split_once(':')
+                .unwrap_or_else(|| panic!("HYDRAY_LR_STEPS entry '{part}' must be sb:lr"));
+            let sb: usize = sb_str
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("HYDRAY_LR_STEPS invalid superbatch '{sb_str}'"));
+            let val: f32 = lr_str
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("HYDRAY_LR_STEPS invalid lr '{lr_str}'"));
+            assert!(sb > prev_sb, "HYDRAY_LR_STEPS boundaries must strictly increase (> {prev_sb}, got {sb})");
+            assert!(val.is_finite() && val > 0.0, "HYDRAY_LR_STEPS lr must be positive and finite (got {val})");
+            drops.push((sb, val));
+            prev_sb = sb;
+        }
+        Self { start, drops }
+    }
+}
+
+impl LrScheduler for MultiStepLR {
+    fn lr(&self, _batch: usize, superbatch: usize) -> f32 {
+        let mut current = self.start;
+        for &(after_sb, val) in &self.drops {
+            if superbatch > after_sb {
+                current = val;
+            }
+        }
+        current
+    }
+
+    fn colourful(&self) -> String {
+        let mut desc = format!("start {}", self.start);
+        for &(after_sb, val) in &self.drops {
+            desc.push_str(&format!(", after sb {after_sb} -> {val}"));
+        }
+        desc
+    }
+}
+
+// Both Step and Cosine delegate to bullet; MultiStep supports asymmetric phases.
 #[derive(Clone, Debug)]
 enum Lr {
     Step(lr::StepLR),
     Cosine(lr::CosineDecayLR),
+    MultiStep(MultiStepLR),
 }
 
 impl LrScheduler for Lr {
@@ -152,6 +276,7 @@ impl LrScheduler for Lr {
         match self {
             Lr::Step(s) => s.lr(batch, superbatch),
             Lr::Cosine(c) => c.lr(batch, superbatch),
+            Lr::MultiStep(m) => m.lr(batch, superbatch),
         }
     }
 
@@ -159,6 +284,7 @@ impl LrScheduler for Lr {
         match self {
             Lr::Step(s) => s.colourful(),
             Lr::Cosine(c) => c.colourful(),
+            Lr::MultiStep(m) => m.colourful(),
         }
     }
 }
@@ -190,11 +316,12 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(superbatches);
     // The notebook checks this line against the arm it means to train.
-    println!("trainer_deep: {HIDDEN_SIZE} -> {L1_SIZE} -> 1, {OUTPUT_BUCKETS} output buckets");
+    println!("trainer_deep: 768x{INPUT_BUCKETS}hm + threats -> {HIDDEN_SIZE} -> {L1_SIZE} -> 1, {OUTPUT_BUCKETS} output buckets");
 
     let lr_kind: String = env_or("HYDRAY_LR", "step".to_string());
     let lr_start: f32 = env_or("HYDRAY_LR_START", 0.001);
     let lr_final: f32 = env_or("HYDRAY_LR_FINAL", lr_start * 0.3f32.powi(5));
+    let lr_steps: String = env_or("HYDRAY_LR_STEPS", String::new());
     let warmup: usize = env_or("HYDRAY_WARMUP", 0);
     let wdl_weight: f32 = env_or("HYDRAY_WDL", 0.3);
     let eval_scale: f32 = env_or("HYDRAY_EVAL_SCALE", SCALE as f32);
@@ -206,9 +333,16 @@ fn main() {
     let qat = env_or("HYDRAY_QAT", 0) != 0;
     assert!(!revive || !init_net.is_empty(), "HYDRAY_REVIVE needs HYDRAY_INIT_NET");
     let lr_scheduler = match lr_kind.as_str() {
-        "step" => Lr::Step(lr::StepLR { start: lr_start, gamma: 0.1, step: (superbatches / 2).max(1) }),
-        "cosine" => Lr::Cosine(lr::CosineDecayLR { initial_lr: lr_start, final_lr: lr_final, final_superbatch: superbatches }),
-        other => panic!("HYDRAY_LR={other}: step or cosine"),
+        "step" => {
+            assert!(lr_steps.is_empty(), "HYDRAY_LR_STEPS requires HYDRAY_LR=steps");
+            Lr::Step(lr::StepLR { start: lr_start, gamma: 0.1, step: (superbatches / 2).max(1) })
+        }
+        "cosine" => {
+            assert!(lr_steps.is_empty(), "HYDRAY_LR_STEPS requires HYDRAY_LR=steps");
+            Lr::Cosine(lr::CosineDecayLR { initial_lr: lr_start, final_lr: lr_final, final_superbatch: superbatches })
+        }
+        "steps" => Lr::MultiStep(MultiStepLR::parse(lr_start, &lr_steps)),
+        other => panic!("HYDRAY_LR={other}: step, cosine or steps"),
     };
     let pow25 = match loss.as_str() {
         "mse" => false,
@@ -217,8 +351,9 @@ fn main() {
     };
     // One line with the whole recipe: the notebook checks it against the arm.
     println!(
-        "recipe: lr {lr_kind} {lr_start} (final {lr_final}), warmup {warmup}, wdl {wdl_weight}, eval_scale {eval_scale}, \
-         loss {loss}, l1b_init {l1b_init}, float_clip {float_clip}, init_net '{init_net}', revive {revive}, qat {qat}"
+        "recipe: lr {lr_kind} {lr_start} (final {lr_final}), lr_steps '{lr_steps}', warmup {warmup}, wdl {wdl_weight}, \
+         eval_scale {eval_scale}, loss {loss}, l1b_init {l1b_init}, float_clip {float_clip}, init_net '{init_net}', \
+         revive {revive}, qat {qat}"
     );
 
     let init = (!init_net.is_empty()).then(|| {
@@ -232,7 +367,7 @@ fn main() {
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
         .optimiser(AdamW)
-        .inputs(ChessBucketsMirrored::new(BUCKET_LAYOUT))
+        .inputs(Inputs(ChessBucketsMirrored::new(BUCKET_LAYOUT)))
         .output_buckets(MaterialCount::<OUTPUT_BUCKETS>)
         .save_format(&[
             SavedFormat::id("l0w")
@@ -249,6 +384,7 @@ fn main() {
             SavedFormat::id("l1b"),
             SavedFormat::id("l2w").transpose(),
             SavedFormat::id("l2b"),
+            SavedFormat::id("l0t").round().quantise::<i8>(QA),
         ])
         .loss_fn(if pow25 {
             |output, target| output.sigmoid().power_error(target, 2.5)
@@ -261,19 +397,28 @@ fn main() {
             let l0f_init = init.as_ref().map_or(InitSettings::Zeroed, |n| custom(&n.l0f));
             let l0f = builder.new_weights("l0f", Shape::new(HIDDEN_SIZE, 768), l0f_init);
             let mut l0 = match &init {
-                Some(n) => affine(builder, "l0", 768 * INPUT_BUCKETS, HIDDEN_SIZE, custom(&n.l0w), custom(&n.l0b)),
+                Some(n) => affine(builder, "l0", PIECE_INPUTS, HIDDEN_SIZE, custom(&n.l0w), custom(&n.l0b)),
                 None => {
-                    let l0 = builder.new_affine("l0", 768 * INPUT_BUCKETS, HIDDEN_SIZE);
+                    let l0 = builder.new_affine("l0", PIECE_INPUTS, HIDDEN_SIZE);
                     l0.init_with_effective_input_size(32);
                     l0
                 }
             };
+            let l0t_init = init.as_ref().map_or(InitSettings::Zeroed, |n| custom(&n.l0t));
+            let mut l0t = builder.new_weights("l0t", Shape::new(HIDDEN_SIZE, threats::FEATURES), l0t_init);
             l0.weights = l0.weights + l0f.repeat(INPUT_BUCKETS);
             let (qa, qb) = (QA as f32, QB as f32);
             if qat {
                 l0.weights = l0.weights.faux_quantise(qa, true);
                 l0.bias = l0.bias.faux_quantise(qa, true);
+                l0t = l0t.faux_quantise(qa, true);
             }
+            // The threat columns after the piece columns: bullet keeps a matrix
+            // column-major, so that is the two buffers end to end.
+            l0.weights = l0.weights
+                .reshape((HIDDEN_SIZE * PIECE_INPUTS, 1))
+                .concat(l0t.reshape((HIDDEN_SIZE * threats::FEATURES, 1)))
+                .reshape((HIDDEN_SIZE, PIECE_INPUTS + threats::FEATURES));
 
             // l1's inputs are all >= 0, so with a zero bias a neuron can fall below
             // zero for every input and never fire again: HYDRAY_L1B_INIT.
@@ -318,6 +463,8 @@ fn main() {
     let stricter = AdamWParams { max_weight: 0.99, min_weight: -0.99, ..Default::default() };
     trainer.optimiser.set_params_for_weight("l0w", stricter);
     trainer.optimiser.set_params_for_weight("l0f", stricter);
+    let threat_clip = f32::from(i8::MAX) / f32::from(QA);
+    trainer.optimiser.set_params_for_weight("l0t", AdamWParams { max_weight: threat_clip, min_weight: -threat_clip, ..Default::default() });
     let float_tail = AdamWParams { max_weight: float_clip, min_weight: -float_clip, ..Default::default() };
     for id in ["l1b", "l2w", "l2b"] {
         trainer.optimiser.set_params_for_weight(id, float_tail);
@@ -338,7 +485,8 @@ fn main() {
     };
 
     let settings = LocalSettings {
-        threads: 2,
+        // Finding the threats makes preparing a batch CPU work worth spreading.
+        threads: std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8)),
         test_set: None, // not implemented by bullet at the pinned rev: see trainer.rs
         output_directory: "checkpoints",
         batch_queue_size: 64,
@@ -367,5 +515,58 @@ fn main() {
     println!("=== sanity evals (stm-relative) ===");
     for (label, fen) in SANITY_FENS {
         println!("{label}: {}", trainer.eval(fen));
+    }
+}
+
+// The inputs bullet trains on must be the oracle's: cargo test --features train --bin trainer_deep
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_match_the_oracle() {
+        let extra = [
+            "r2q1rk1/pp1nbppp/2p1pn2/3p4/2PP1B2/2N1PN2/PP3PPP/R2QKB1R b KQ - 0 1",
+            "8/5k2/3p4/2pPp3/2P1P3/5K2/8/8 b - - 0 1",
+            "4r1k1/1q3ppp/8/3Q4/8/6P1/5PKP/4R3 w - - 0 1",
+            "2kr3r/ppp2ppp/2n5/2b1q3/4n3/2N2N2/PPPBQPPP/R3K2R w KQ - 0 1",
+        ];
+        for fen in SANITY_FENS.iter().map(|(_, fen)| *fen).chain(extra) {
+            let pos: ChessBoard = format!("{fen} | 0 | 0.5").parse().unwrap();
+            let (mut stm, mut ntm) = (Vec::new(), Vec::new());
+            Inputs(ChessBucketsMirrored::new(BUCKET_LAYOUT)).map_features(&pos, |s, n| {
+                stm.push(s);
+                ntm.push(n);
+            });
+            let (mut us, mut them, _) = sanity_deep::features(OUTPUT_BUCKETS, fen);
+            let (us_threats, them_threats) = sanity_deep::threat_features(fen);
+            us.extend(us_threats.iter().map(|f| PIECE_INPUTS + f));
+            them.extend(them_threats.iter().map(|f| PIECE_INPUTS + f));
+            for list in [&mut stm, &mut ntm, &mut us, &mut them] {
+                list.sort_unstable();
+            }
+            assert!(us_threats.len() > 4, "{fen}: too few threats to test anything");
+            assert_eq!((stm, ntm), (us, them), "{fen}");
+        }
+    }
+
+    #[test]
+    fn multistep_lr_schedule_boundaries_and_display() {
+        let s = MultiStepLR::parse(0.001, "60:0.0001,240:0.00003");
+        assert_eq!(s.lr(0, 1), 0.001);
+        assert_eq!(s.lr(6103, 60), 0.001);
+        assert_eq!(s.lr(0, 61), 0.0001);
+        assert_eq!(s.lr(0, 240), 0.0001);
+        assert_eq!(s.lr(0, 241), 0.00003);
+        assert_eq!(s.lr(0, 320), 0.00003);
+        // Check decimal formatting used by the notebook's recipe-line assertion.
+        assert_eq!(format!("{}", "0.00005".parse::<f32>().unwrap()), "0.00005");
+        assert_eq!(format!("{}", "0.0000025".parse::<f32>().unwrap()), "0.0000025");
+    }
+
+    #[test]
+    #[should_panic(expected = "strictly increase")]
+    fn multistep_lr_rejects_non_increasing_boundaries() {
+        MultiStepLR::parse(0.001, "80:0.0001,80:0.00003");
     }
 }

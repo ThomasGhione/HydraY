@@ -106,7 +106,7 @@ namespace uci {
 
     void UCI::uci() noexcept {
         std::string out =
-            "id name HydraY 4.4.0\n"
+            "id name HydraY 5.0.0\n"
             "id author Thomas Ghione, Andrea Vaccari, Daniele Ferretti, Simone Tomasella\n"
             "option name SyzygyPath type string default <empty>\n"
             "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
@@ -154,7 +154,13 @@ namespace uci {
 
         if (key == "evalfile") {
             if (NNUE::loadNetwork(value)) {
+                // Everything computed with the old net goes: the eval cache, the
+                // TT (scores and static evals) and the histories, the correction
+                // history among them. The position stays.
                 engine::clearEvalCache();
+                engine.tt.clear();
+                engine.searchRuntime.clearHistory();
+                engine::Searcher::clearHelperHistories();
                 // The board may already hold a position: bring the accumulator
                 // in sync now; later `position` commands refresh via FEN load.
                 engine.board.refreshNnueAccumulator();
@@ -201,14 +207,21 @@ namespace uci {
             return;
         }
         engine.board = chess::Board(fen);
-        // Coordinate notation; an illegal move is skipped.
+        if (!engine.board.hasOneKingEach()) {
+            // Not a chess position: refuse it whole. The empty board answers `go` with bestmove 0000.
+            engine.board = chess::Board(std::string(chess::Board::EMPTY_FEN));
+            emit("info string invalid position (malformed FEN or not one king per side): " + fen + "\n");
+        }
+        // Coordinate notation. The list stops at the first move that does not
+        // parse or is not legal: the moves after it belong to another position.
         while (is >> token) {
-            if (token.size() < 4) continue;
-            const chess::Square from = chess::parseSquare(token.substr(0, 2));
-            const chess::Square to = chess::parseSquare(token.substr(2, 2));
-            if (!chess::isValidSquare(from) || !chess::isValidSquare(to)) continue;
+            const chess::Square from = token.size() >= 4 ? chess::parseSquare(token.substr(0, 2)) : chess::NO_SQUARE;
+            const chess::Square to = token.size() >= 4 ? chess::parseSquare(token.substr(2, 2)) : chess::NO_SQUARE;
             const uint8_t promo = (token.size() > 4) ? chess::Move::promotionTypeFromChar(token[4]) : 0;
-            engine.board.move({from, to, promo});
+            if (!chess::isValidSquare(from) || !chess::isValidSquare(to) || !engine.board.move({from, to, promo})) {
+                emit("info string illegal move " + token + ": it and the moves after it are ignored\n");
+                break;
+            }
         }
     }
 
