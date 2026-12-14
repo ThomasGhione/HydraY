@@ -125,7 +125,7 @@ namespace uci {
 
     void UCI::uci() noexcept {
         std::string out =
-            "id name HydraY 5.0.0\n"
+            "id name HydraY 5.0.1\n"
             "id author Thomas Ghione, Andrea Vaccari, Daniele Ferretti, Simone Tomasella, Alex Bonello\n"
             "option name SyzygyPath type string default <empty>\n"
             "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
