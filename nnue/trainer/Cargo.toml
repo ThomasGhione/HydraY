@@ -2,6 +2,7 @@
 name = "hydray-trainer"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 # bullet is GPU-only (cuda/rocm/metal): the `trainer` binary is meant to run on
 # Colab (T4, --features cuda). The `sanity` binary is pure std and always
