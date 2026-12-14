@@ -1,16 +1,11 @@
 # HydraY Chess Engine
 
-HydraY is a C++23 UCI chess engine with NNUE evaluation, for GUIs, bots, and
-automated testing.
-
-It is built around bitboards with PEXT-indexed sliding-piece attacks, an
-iterative deepening alpha-beta/PVS search with Lazy SMP parallelism, a
-cache-friendly transposition table, Syzygy tablebase probing, and a neural
-network evaluator (HalfKA king-bucketed, dual-perspective, embedded in the
-binary). The handcrafted evaluator was removed in 2.0.0 - evaluation strength
-now improves by training better nets, not by editing C++. Development and
-testing happen mainly on Linux/WSL; `make release` also cross-compiles the
-Windows binaries.
+HydraY is a C++23 UCI chess engine with NNUE evaluation, for GUIs, bots and
+automated testing: bitboards with PEXT sliding attacks, iterative deepening
+alpha-beta/PVS with Lazy SMP, a lockless transposition table, Syzygy probing,
+and a king-bucketed NNUE with threat inputs embedded in the binary. There is
+no handcrafted evaluation since 2.0.0: strength comes from better nets.
+Development happens on Linux; `make release` also cross-compiles Windows.
 
 ## Binaries
 
@@ -24,34 +19,41 @@ Pick the first line that describes your CPU:
 | `x86-64-v3-nobmi2` | AVX2: AMD Zen 1 and Zen 2, whose PEXT is very slow | 0.89 |
 | `x86-64-v2` | SSE4.2 + POPCNT, for older CPUs | 0.16 |
 
-Speed is nodes per second relative to `x86-64-v3`, measured on one Intel core
-(5.0.0, bench 12). The threat inputs need AVX2 to be fast: `x86-64-v2` is about
-six times slower.
+Speed is nodes per second relative to `x86-64-v3` on one Intel core (5.0.0,
+bench 12): the threat inputs need AVX2, `x86-64-v2` is about six times slower.
 All four search the same tree: a fixed-depth search visits the same nodes on
 every build.
 
-## Requirements
+## Building
 
-- `clang++` (preferred when installed) or `g++` with C++23 support
-- GNU `make`
-- OpenMP (`-fopenmp`)
-- x86-64 CPU. Without BMI2 the sliding-piece index falls back to a bit loop
-  (12% slower overall), and without AVX2 the NNUE forward pass falls back to a
-  scalar path (about 3x slower)
-- Optional analysis tools: `valgrind`, `cppcheck`, `clang-tidy`, `scan-build`,
-  `include-what-you-use`, `cppclean`, `lizard` (`pip install lizard`), `perf`
-- Optional for Windows builds: `mingw-w64`, and `wine` to run them on Linux
-- Optional for tuning/testing: `fastchess`, `cutechess-cli`, and `ordo`;
-  `matplotlib` for the live SPSA plot
-
-## Quick Start
+Needs `clang++` (preferred when installed) or `g++` with C++23, GNU `make`,
+OpenMP and an x86-64 CPU; `mingw-w64` for Windows builds (`wine` runs them on
+Linux).
 
 ```sh
-make prod        # build the optimized engine -> ./chess
-./chess          # UCI mode (./chess uci, -uci and --uci also work)
+make prod            # optimized build -> ./chess (-O3 -march=native, LTO)
+make prod ARCH=-march=x86-64-v3   # portable build: a native binary may not start elsewhere
+make pgo [ARCH=...]  # clang profile-guided build, about 1% faster
+make release         # every release binary -> release/ (Linux and Windows)
+make prod_windows    # cross-compile -> ./chess.exe
+make debug | make cls | make help
+make EXE=<name> [CXX=...] [EVALFILE=<net>]   # OpenBench build, optional net to embed
 ```
 
-Example UCI session:
+Objects go to `output/`. `make release` hides the tuning options
+(`-DHYDRAY_RELEASE`); every other build keeps them for `tuning/`.
+
+## Running
+
+```sh
+./chess                              # UCI (also uci, -uci, --uci)
+./chess bench [depth]                # fixed-depth node fingerprint, default 14; last line `<nodes> nodes <nps> nps`
+./chess perft suite [maxdepth]       # standard positions vs published counts
+./chess perft [divide] <depth> [fen]
+./chess datagen [options]            # self-play training data, see NNUE below
+./chess datagen-dump <file.bin> [count]
+./chess nnue-selftest <net.nnue>     # incremental accumulator == from-scratch rebuild
+```
 
 ```txt
 uci
@@ -61,214 +63,91 @@ go depth 10
 quit
 ```
 
-## Run Modes
+### UCI options
 
-NNUE-specific modes (see the NNUE section below):
-
-```sh
-./chess datagen [--out PREFIX] [--threads N] [--nodes N] ...    # self-play training data
-./chess datagen-dump <file.bin> [count]                         # inspect a data file
-./chess nnue-selftest <net.nnue>                                # verify accumulator correctness
+```txt
+Threads              spin,   default 1 (Lazy SMP)
+Hash                 spin,   default 64 (MB, 1-4096)
+Move Overhead        spin,   default 30 (ms kept in reserve for GUI and network lag)
+Ponder               check,  default false (the GUI may send `go ponder`)
+EvalFile             string, external .nnue net (default: embedded net)
+SyzygyPath           string, tablebase directory
+SyzygyProbeDepth     spin,   default 1 (minimum depth to probe at internal nodes)
 ```
 
-Search fingerprint: the bench6 positions to a fixed depth on one thread. The
-total node count is deterministic on every machine; the last line,
-`<nodes> nodes <nps> nps`, is what OpenBench reads.
+Outside release builds the tunable search constants of
+`engine/search/search_constants.hpp` are also exposed as `spin` options.
 
-```sh
-./chess bench [depth]                # default depth 14; bench 12 = engine_driver.sh bench6
-```
+**Syzygy**: the search probes 3-4-5 piece WDL tables at internal nodes and
+plays the best DTZ move at a tablebase root. `engine/syzygy/download_syzygy.sh`
+fetches them (~1 GB, not in git) from Lichess into `engine/syzygy/files`,
+checked against `syzygy-3-4-5.sha256`; run again it repairs missing or damaged
+files (`--check` only reports). Datagen uses the same files.
 
-Move-generation diagnostics (see Testing below):
-
-```sh
-./chess perft <depth> [fen]          # leaf count of the legal-move tree
-./chess perft divide <depth> [fen]   # per-root-move breakdown, for bisecting
-./chess perft suite [maxdepth]       # standard positions vs published counts
-```
-
-## Build Targets
-
-```sh
-make prod            # optimized production build -> ./chess
-make debug           # debug build with symbols and profiling
-make prod_windows    # cross-compile -> ./chess.exe (needs mingw-w64)
-make release         # every release binary -> release/ (Linux and Windows)
-make cls             # remove binaries, object files, and temp files
-make help            # show build-system help
-```
-
-Production builds use `-O3 -march=native`, OpenMP, and LTO, and a `native`
-binary may not start on another CPU: `make prod ARCH=-march=x86-64-v3` builds a
-portable one. Object files go to `output/` so incremental builds stay fast.
-`make release` hides the tuning options (`-DHYDRAY_RELEASE`); every other build
-keeps them for the scripts in `tuning/`.
-`make EXE=<name> [CXX=...] [EVALFILE=<net>]` is the OpenBench build: a
-production binary named `<name>`, with `<net>` embedded instead of
-`nnue/net/hydray.nnue` when given.
+**Hash**: 4 entries per 64-byte bucket. On Linux the table is aligned to
+2 MiB and advised for transparent huge pages, granted when
+`/sys/kernel/mm/transparent_hugepage/enabled` is `always` or `madvise`.
 
 ## Testing
 
 ```sh
-make test            # functional tests -> ./tests/test
-make perf            # performance tests -> ./tests/perf
-make all-tests       # build and run functional + performance tests
-make test-valgrind   # run functional tests under valgrind
+make test && ./tests/test      # functional tests, perft suite at depth 4 included
+make perf | make all-tests | make test-valgrind
+./chess perft suite 6          # every published perft depth (~626M nodes, seconds)
 ```
 
-`make perf` reports **times**, not node counts. To compare node counts before
-and after a change to a hot path, run a fixed-depth search from the same
-position on both builds and read the `nodes` field of the last `info` line:
+Perft counts the leaves of the legal-move tree; the counts of the standard
+positions are published, so one wrong number proves a bug in move generation,
+legality or make/unmake, with no search involved. It is deterministic and
+load-independent: run it after any change there. When a count is wrong,
+`perft divide` per root move narrows it down to the offending move.
 
-```sh
-printf 'position startpos\ngo depth 12\nquit\n' | ./chess uci
-```
+Functional tests do not catch strength regressions. SPRT against a frozen
+baseline, CCRL-anchored gauntlets, Stockfish calibration and SPSA tuning of
+the search constants are documented in [tuning/README.md](tuning/README.md).
 
-Functional tests alone do **not** catch search/eval strength regressions -
-use SPRT for that.
-
-### Perft (move-generation correctness)
-
-Perft ("performance test") counts the leaf nodes of the legal-move tree at a
-fixed depth. The counts for the standard positions are published, so a single
-wrong number proves a defect in move generation, legality, or make/unmake -
-with no evaluation or search involved.
-
-```sh
-./chess perft suite              # 7 standard positions, depths 1-4 (~11M nodes)
-./chess perft suite 6            # every published depth (~626M nodes, seconds)
-./chess perft 5 "<fen>"          # one position
-./chess perft divide 3 "<fen>"   # per-root-move counts
-```
-
-`suite` exits non-zero on any mismatch and also runs inside `make test` at
-depth 4. When a count is wrong, `divide` narrows it down: compare each root
-move against a reference, descend into the branch that differs, and repeat
-until the depth-1 mismatch names the offending move.
-
-Unlike the search benches, perft is deterministic and load-independent, so it
-stays trustworthy on a busy machine. Run it after any change to move
-generation, `doMove`/`undoMove`, or the square/bitboard conventions.
-
-### SPRT (is the change really stronger?)
-
-`tuning/run_sprt.sh` plays the current build against a frozen baseline under a
-time control and runs a sequential test (SPRT) that stops as soon as the change
-is accepted (H1) or rejected (H0). Search changes must be tested under a time
-control, never at fixed depth.
-
-```sh
-make prod && ./tuning/run_sprt.sh --snapshot   # freeze baseline BEFORE editing
-# ...make your change...
-make prod && ./tuning/run_sprt.sh              # new vs baseline
-```
-
-The backend is **fastchess** when it is on your PATH (pentanomial model, needs
-fewer games for the same decision); it falls back to `cutechess-cli`. Force one
-with `SPRT_BACKEND=fastchess|cutechess`.
-
-Env knobs (defaults): `TC=4+0.04`, `ELO0=0 ELO1=5` (gain test; use
-`ELO0=-3 ELO1=3` to prove a cleanup is not a regression), `CONCURRENCY`,
-`HASH`, `THREADS`. To test a candidate net without rebuilding:
-`NEW_OPTS="EvalFile=/abs/candidate.nnue" ./tuning/run_sprt.sh`.
-
-Watch a running test live (the SPRT verdict comes from fastchess itself; ordo
-just shows Elo and error bars from the PGN):
-
-```sh
-watch -n 5 'ordo -q -s 1000 -J -p "$(ls -t tuning/sprt_*.pgn | head -1)"'
-```
-
-Or in a window that redraws every minute (needs matplotlib): Elo per game with
-its 95% band, the pentanomial, LOS, the LLR against the SPRT bounds and the
-expected end. Without a pgn it takes the newest one in the current directory.
-
-```sh
-./tuning/match_watch.py tuning/sprt_20261030_152225.pgn
-```
-
-### Gauntlet and calibration (absolute Elo)
-
-`tuning/runfastchess.sh` answers "how strong are we overall?" instead of
-"better than the last baseline?". The current build plays fixed opponents with
-[fastchess](https://github.com/Disservin/fastchess), then
-[ordo](https://github.com/michiguel/Ordo) turns the PGN into ratings with the
-opponents pinned at known Elo values. Both must be on your PATH (the scripts
-also look in `~/.local/bin`). It does not rebuild `./chess`: run `make prod`
-first. Relative paths given to it are relative to `tuning/`.
-
-```sh
-make prod && ./tuning/runfastchess.sh            # Stockfish calibration, default levels
-./tuning/runfastchess.sh --tag 2.0.0 --tag 2.1.0 --tag 3.0.0 --tag 3.1.0 \
-                         --anchor HydraY_2.0.0=3000   # old releases
-./tuning/runfastchess.sh --sf-levels ../stockfish/stockfish-18:3000,3190 \
-                         --opponent ../stockfish/stockfish-11 --anchor stockfish-11=-
-./tuning/elo_watch.sh --loop                     # live dashboard, another terminal
-./tuning/match_watch.py tuning/<run>.pgn --anchor stockfish-11=3350   # live plot
-```
-
-- **Stockfish calibration** (`--sf-levels PATH:ELO,...`): one opponent per
-  level, Stockfish limited with `UCI_LimitStrength`/`UCI_Elo` and pinned at
-  that level, so the result is on the Stockfish UCI_Elo scale (not CCRL). The
-  binary needs `UCI_Elo` (Stockfish 11+). With no opponents at all it runs
-  `../stockfish/stockfish-18:2800,3000,3190` when that binary exists, otherwise
-  every UCI engine in `tuning/`.
-- **Old releases** (`--tag TAG`): built once from `git archive` (the checkout
-  is never touched) and cached in `tuning/.refs/`. Pre-2.0.0 tags are
-  saturated (the current engine scores near 100% against them) and tag 1.1.0
-  and older ignore the clock; every engine gets a clock check before the games.
-- **Any engine** (`--opponent PATH`), with `--name` and per-engine UCI options
-  (`--opt NAME=VALUE`, e.g. two nets on one binary with `EvalFile`).
-- **Anchors**: `--anchor NAME=ELO` pins an opponent, `--anchor NAME=-` leaves
-  it free (rated through the games). ordo pins all anchors together, so their
-  differences enter the estimate. `--extra-pgn` adds games from other runs,
-  e.g. the opponents playing each other.
-
-Cores and hash are picked automatically: one thread per physical core and, on
-a hybrid CPU, the largest group below the fastest one (the fastest stays free
-for the system, fastchess and ordo); `--show-cpus` shows the choice. Resign is
-two-sided by default: HydraY's eval scale is 2.3-3.2x Stockfish's, so the
-one-sided rule cuts its losses short and lets its wins run long.
-
-At the end, Ctrl+C included, `elo_watch.sh --save` writes the ratings, head to
-head and anchors next to the PGN (`*_ratings.txt`, `*_h2h.txt`,
-`*_anchors.txt`) and checks that every anchor came out exactly at its value.
-The dashboard also shows, per opponent, the implied Elo (anchor plus our Elo
-against that opponent alone): if it differs a lot between opponents, the
-anchors are not consistent. `--help` on either script lists every option.
-
-`match_watch.py` draws a gauntlet the same way: every engine on one rating
-scale fixed by `--anchor NAME=ELO` (by default the first opponent at 0), with
-its 95% band, a ladder and the standings, each engine's row against ours.
+`make analyze` runs cppcheck, clang-tidy, iwyu, scan-build, the GCC analyzer,
+cppclean and lizard (whichever are installed); `make complexity` lizard only.
 
 ## NNUE Evaluation
 
-The evaluator is a quantised neural network: a
+The evaluator is a quantised network:
 `(768x4kb_hm + 63,554 threats -> 768)*2` dual-perspective accumulator,
-pairwise-multiplied and run through a `768 -> 16 -> 1` hidden layer with
-SCReLU, 8 output buckets. Threat inputs (since 5.0.0) encode which piece
-attacks or defends which, with i8 weights summed into the same accumulator as
-the pieces. Piece inputs are king-bucketed and horizontally mirrored, so each
-perspective is indexed by its own king square;
-a king move crossing a bucket boundary triggers a lazy refresh of that
-perspective, absorbed by a thread-local Finny table. Trained with
-[bullet](https://github.com/jw1912/bullet) on self-play data. The first net
-(768->256, 121M self-play positions) measured **+662 Elo** against the old
-handcrafted evaluator (SPRT, LOS 100%); later nets are validated against the
-previous release instead.
+pairwise-multiplied, then `768 -> 16 -> 1` with SCReLU and 8 output buckets.
+Piece inputs are king-bucketed (4 buckets, horizontally mirrored); threat
+inputs (since 5.0.0) encode which piece attacks or defends which, with i8
+weights summed into the same accumulator. The accumulator is updated
+incrementally on make/unmake; a king move across a bucket boundary refreshes
+that perspective from a Finny table. The first net (768->256) measured
+**+662 Elo** against the old handcrafted evaluator; later nets are validated
+against the previous release.
 
-- The net ships **embedded in the binary** (`nnue/net/hydray.nnue` via
-  `.incbin`) and is activated at startup. The file is not in git: `make`
-  downloads it from the Hugging Face bucket
-  [ThomasGhione/hydray-net](https://huggingface.co/buckets/ThomasGhione/hydray-net)
+- The net is **embedded in the binary** (`nnue/net/hydray.nnue` via
+  `.incbin`). The file is not in git: `make` downloads it from the Hugging Face
+  bucket [ThomasGhione/hydray-net](https://huggingface.co/buckets/ThomasGhione/hydray-net)
   as named by `nnue/net/hydray.nnue.sha256`. To ship a new net run
   `script/net.sh push <file.nnue>` (needs `HF_TOKEN` and the `hf` CLI), commit
   the updated `.sha256`, and rebuild.
-- The UCI option `EvalFile` loads an external `.nnue` file instead - useful
-  for A/B-testing candidate nets without rebuilding.
-- The accumulator is updated incrementally in the board's piece add/remove
-  hooks; `./chess nnue-selftest <net>` verifies that the incremental
-  accumulator matches a from-scratch rebuild over a game corpus.
+- `EvalFile` loads an external net instead, to A/B candidates without
+  rebuilding.
+- The only handcrafted constants left are the piece values (`PIECE_VALUES`)
+  used by SEE, capture ordering and the qsearch delta margins.
+
+### Where the net comes from
+
+The net is HydraY's own work, end to end:
+
+- **Data**: self-play games of HydraY only, generated with `./chess datagen` at
+  8,000-16,000 nodes per move from random 8-9 ply opening walks. Positions are
+  labelled with HydraY's own search score and the game result; Syzygy
+  tablebases adjudicate endings. No Stockfish, Leela or other engine's games,
+  evaluations or nets were used, as data or as labels.
+- **Lineage**: the first net (2.0.0) was trained on games of HydraY's old
+  handcrafted evaluator; every later net on games played by an earlier HydraY
+  net.
+- **Training**: [bullet](https://github.com/jw1912/bullet) with our recipe, from
+  random weights followed by a fine-tune. The 5.0.0 net was trained on a pool
+  of 5.0 billion positions.
 
 ### Generating training data
 
@@ -277,203 +156,40 @@ previous release instead.
 ./chess datagen --help        # every option with its default
 ```
 
-Options: `--out` (prefix, default `nnue/data/hydray`), `--threads` (1..32,
-default 3), `--nodes` (per move, default 8000), `--net` (labeler, default the
-embedded net), `--tb` (Syzygy, default `engine/syzygy/files`), `--shard`,
-`--seal-on-exit`, `--start standard|chess324`, `--eg-every`, `--games` (games started: about
-1 in 4 is discarded at the first search, see below),
-`--target` (ETA line only), `--seed` (benchmark mode), `--first-shard`,
-`--min-free-gb` and `--machine`/`--build` (recorded in the manifests). Both `--flag value` and
-`--flag=value` work; a wrong value stops the run instead of being guessed.
+Games are written in bulletformat. All threads append whole games to
+`<prefix>.sNNNN.bin.part`; every `--shard` positions (default 50M, 1.6 GB) it
+is sealed as `<prefix>.sNNNN.bin` with a JSON manifest (positions, machine,
+build, labeler net fingerprint, nodes, seed...) and never changes again, so it
+can be uploaded or trained on while the run goes on. Ctrl+C or SIGTERM is
+safe: a restart appends to the open `.part` (`--seal-on-exit` seals it
+instead), and a restart with other settings seals it first, so a shard never
+mixes two configurations. Below `--min-free-gb` free (default 4) the threads
+pause instead of corrupting a shard. With Syzygy files present, games are
+adjudicated at under 6 pieces with the exact WDL result. A game whose random
+opening leaves one side more than 400 cp ahead at the first search is
+discarded (about 25%).
 
-Self-play games are written in bulletformat. All threads append whole games
-to one shard, `<prefix>.sNNNN.bin.part`; every `--shard` positions (default
-50M, 1.6 GB) it is sealed, renamed to `<prefix>.sNNNN.bin`, and the next one
-starts. A sealed shard never changes again, so it can be uploaded or trained
-on while the run goes on; `--shard 0` writes one unsealed `<prefix>.bin`, for
-short experiments. Stop/resume with Ctrl+C or SIGTERM is safe: a restart
-appends to the open `.part`, and `--seal-on-exit` seals it at the stop
-instead. Every sealed shard gets a manifest, `<prefix>.sNNNN.json`: positions,
-seal time, machine, build, labeler net (FNV-1a fingerprint), nodes, start,
-endgame seeding, tablebases and seed. A restart with other settings seals the
-open shard first, so a shard never mixes two configurations. A new shard
-takes the number after every local shard and manifest, and after
-`--first-shard`; `<prefix>.lock` stops a second datagen on the same prefix.
-
-**A full disk** never corrupts a shard. Below `--min-free-gb` free (default
-4) the threads finish their game and wait, and resume past it plus 1 GB, for
-instance once the uploader has deleted an uploaded shard; the progress line
-says `PAUSED`. A write that fails anyway is cut back to the last whole game
-and pauses too, while a failure with room on the disk stops the run with an
-error. At the start a `.part` that ends in a partial record, after a crash,
-loses those bytes instead of shifting every record appended after them.
-When Syzygy tablebases are present (see below), games are
-adjudicated at <6 pieces with the exact WDL result; without tablebases the
-adjudication disables itself (the startup banner says which mode is active).
-A game whose random opening leaves one side more than 400 cp ahead at the
-first search is discarded (about 25% of the non-seeded games, at the cost of
-a single search each); the progress line counts them as `discarded`.
-Inspect a file with `./chess datagen-dump <file.bin> [count]`.
-
-#### In Docker
-
-The dataset is on Hugging Face:
-[ThomasGhione/hydray](https://huggingface.co/datasets/ThomasGhione/hydray).
+The dataset is on Hugging Face,
+[ThomasGhione/hydray](https://huggingface.co/datasets/ThomasGhione/hydray);
 [docker/README.md](docker/README.md) explains how to generate and upload it
 with Docker.
 
 ### Training
 
-The trainer lives in `nnue/trainer/` (Rust, bullet-based), with Colab notebooks
-for GPU runs; `colab_recipe.ipynb` holds the recipe of the current net.
-`nnue/trainer/src/bin/sanity_deep.rs` is the reference reader for the quantised
-net layout - run it on any new net before swapping it in.
+The trainer is in `nnue/trainer/` (Rust, bullet-based), with Colab notebooks
+for GPU runs; `colab_v11_threats.ipynb` holds the recipe of the current net.
+`nnue/trainer/src/bin/sanity_deep.rs` is the reference reader for the
+quantised layout: run it on any new net before swapping it in.
 
-### Where the net comes from
+## Search
 
-The net is HydraY's own work, end to end:
-
-- **Data**: self-play games of HydraY only, generated with `./chess datagen` at
-  8,000 nodes per move from random 8-9 ply opening walks. The positions are
-  labelled with HydraY's own search score and the game result; Syzygy
-  tablebases adjudicate endings. No Stockfish, Leela or other engine's games,
-  evaluations or nets were used, as data or as labels.
-- **Lineage**: the first net (2.0.0) was trained on games of HydraY's old
-  handcrafted evaluator. Every later net was trained on games played by an
-  earlier HydraY net.
-- **Training**: [bullet](https://github.com/jw1912/bullet) with our recipe, from
-  random weights followed by a fine-tune; the 4.3.0 net saw 1.9 billion
-  positions.
-
-## Syzygy Tablebases
-
-The search probes Syzygy WDL tablebases at internal nodes and filters root
-moves with them. Set the UCI options:
-
-```txt
-SyzygyPath        path to the tablebase directory
-SyzygyProbeDepth  minimum depth to probe at internal nodes (default 1)
-```
-
-`engine/syzygy/download_syzygy.sh` downloads the 3-4-5 piece files (~1 GB,
-not tracked in git) from Lichess into `engine/syzygy/files`, each checked
-against `engine/syzygy/syzygy-3-4-5.sha256`; run again, it only checks them
-and replaces any file missing or damaged (`--check` only reports). The same
-files power datagen adjudication.
-
-## Transposition Table
-
-The transposition table stores 4 entries per 64-byte bucket (one cache line).
-Size it with the UCI `Hash` option (1–4096 MB, default 64). On Linux the table
-is aligned to 2 MiB and advised for transparent huge pages, which the kernel
-grants when `/sys/kernel/mm/transparent_hugepage/enabled` is `always` or
-`madvise`.
-
-## UCI Options
-
-```txt
-Threads              spin,   default 1 (Lazy SMP)
-Hash                 spin,   default 64 (MB, 1–4096)
-Move Overhead        spin,   default 30 (ms kept in reserve for GUI and network lag)
-Ponder               check,  default false (the GUI may send `go ponder`)
-EvalFile             string, external .nnue net (default: embedded net)
-SyzygyPath           string, tablebase directory
-SyzygyProbeDepth     spin,   default 1
-```
-
-Outside release builds the tunable search constants from
-`engine/search/search_constants.hpp` (RFP, NMP, ProbCut, SEE, futility, LMP, LMR
-margins…) are also exposed as `spin` options for the tuner.
-
-## Search-Constant Tuning
-
-HydraY tunes search constants with SPSA, as Fishtest and OpenBench do:
-`tuning/spsa.py` plays game pairs between theta+delta and theta-delta with
-`fastchess` and moves theta along the perturbation by the score difference.
-The constants are set through the engine's tuning spins, so build first with
-`make prod` (release builds do not offer them).
-
-```txt
-tuning/spsa.py             SPSA tuner
-tuning/spsa_watch.py       live plot of a running SPSA
-tuning/groups/*.json       parameter groups (search_corrhist, search_evalmargins, ...)
-tuning/run_sprt.sh         SPRT of the tuned values against a frozen baseline
-```
-
-A group lists its parameters under `parameter_ranges`, in either form:
-
-```json
-"CORR_WEIGHT_PAWN": "Integer(4000, 20000)",
-"CORR_WEIGHT_PAWN": {"start": 10347, "min": 4000, "max": 20000, "c_end": 800, "r_end": 0.002}
-```
-
-`Integer(min, max)` starts from the engine's default, with `c_end` a
-twentieth of the range and `r_end` 0.002. Run a group:
-
-```sh
-cd tuning
-./spsa.py search_corrhist                       # 1500 iterations x 16 games, 8+0.08
-./spsa.py search_corrhist --iterations 3000 --pairs 8 --tc 8+0.08 --concurrency 11
-```
-
-Games run at 1 thread and 64 MB, from `books/openings.pgn`, with as many
-parallel games as physical cores minus one. Theta and the iteration are
-saved to `spsa_<group>_state.json` after every iteration: stop with `Ctrl+C`
-and rerun the same command to resume. To start over, move the state file
-away.
-
-SPSA suits numeric constants. Switches and small depth limits, where a step
-of 1 changes behaviour, are decided with an SPRT each.
-
-### Reading Results
-
-`spsa_<group>.log` has one line per iteration: the score of theta+ against
-theta- and theta after the update. The score is not an Elo gain, since
-theta+ and theta- move in a random direction each time; what matters is
-where theta drifts. `./spsa_watch.py <group>` plots it in a window that
-redraws every minute: one panel per parameter, the start with a band of
-+-c_end/2 around it, the drift in units of `c_end`, and the expected end
-from the last 50 iterations. To apply the result, freeze the current build as the
-baseline, write the final theta, rounded, into
-`engine/search/search_constants.hpp`, rebuild and run an SPRT:
-
-```sh
-./tuning/run_sprt.sh --snapshot                 # before changing the constants
-make prod
-TC=8+0.08 MAXGAMES=8000 ./tuning/run_sprt.sh
-```
-
-## How the Engine Works
-
-The board uses compact square storage plus piece bitboards, kept in sync at
-all times. Sliding attacks read tables built at compile time through a PEXT
-index. Zobrist hashing tracks positions for the transposition table and repetition detection.
-
-Search is iterative deepening over alpha-beta/PVS with: quiescence search,
-transposition-table probing/storing, aspiration windows, null-move pruning,
-reverse futility pruning, ProbCut, singular extensions, futility pruning,
-late move reductions and pruning, SEE and history pruning, Syzygy WDL probes,
-killer/history/countermove/capture-history/continuation-history move ordering,
-correction history, draw handling (stalemate, repetition, fifty-move,
-insufficient material), and Lazy SMP parallelism (helper threads share the
-transposition table, each with private heuristics).
-
-Evaluation is NNUE-only: the dual-perspective accumulator is maintained
-incrementally on every make/unmake, and the AVX2 forward pass produces the
-score at leaves and for pruning decisions. All that remains of the old
-handcrafted evaluator's constants are the piece values (`PIECE_VALUES` in
-`engine/search/search_constants.hpp`) used by SEE, capture ordering and the
-qsearch delta margins.
-
-## Static Analysis
-
-```sh
-make analyze       # cppcheck, clang-tidy, iwyu, scan-build, GCC analyzer, cppclean, lizard
-make complexity    # lizard complexity only
-```
-
-Reports are written to files such as `analysis.log`, `scan-build-report/`, and
-`complexity-report.csv` (depending on which tools are installed).
+Iterative deepening over alpha-beta/PVS with aspiration windows, quiescence
+search, null-move pruning, reverse futility pruning, ProbCut, singular
+extensions, futility pruning, late move reductions and pruning, SEE and history
+pruning, Syzygy WDL probes; killer, history, countermove, capture-history and
+continuation-history move ordering; correction history (parameters derived
+from Stockfish 18's, see Credits); draw handling; Lazy SMP (helper threads
+share the transposition table, each with private heuristics).
 
 ## Project Layout
 
@@ -482,13 +198,13 @@ board/         board representation, FEN, move execution, legality, bitboards
 engine/        engine runtime, evaluation seam, perft, time management
 engine/search/ iterative deepening, alpha-beta/PVS, pruning, search constants
 engine/sort/   move generation, move ordering, SEE
-engine/syzygy/ Syzygy tablebase probing (fathom-based)
+engine/syzygy/ Syzygy tablebase probing (Pyrrhic)
 nnue/          NNUE net, accumulator, datagen, selftest, trainer
 docker/        datagen image, Compose service, Hugging Face upload
 tt/            Zobrist hashing and transposition table
 uci/           UCI protocol interface
 tests/         functional, performance, and benchmark programs
-tuning/        self-play tuning, SPRT, and gauntlet scripts
+tuning/        SPRT, gauntlet, calibration and SPSA scripts
 script/        benchmark and analysis helpers
 ```
 
@@ -498,8 +214,15 @@ script/        benchmark and analysis helpers
   [Chess Programming Wiki](https://www.chessprogramming.org) and the published
   literature on them.
 - Stockfish is a calibration opponent in `tuning/` and is neither shipped nor
-  linked. Its source was read for individual ideas: the correction-history
-  weights and gates follow Stockfish 18, and a few UCI behaviours match it.
+  linked. Its source was read for individual ideas, and a few UCI behaviours
+  match it.
+- The correction history is built on Stockfish 18's parameters: the table
+  weights, update scales, fixed-point scale, limit and gates were carried over
+  numerically from its `search.cpp` (`engine/search/search_constants.hpp`,
+  `corrhist.hpp`). The weights, update scales and bonus rates have since been
+  retuned with SPSA starting from those values; scale, limit and gates are
+  still Stockfish's. Stockfish is GPL-3.0: only numeric constants were taken,
+  no Stockfish code is included.
 - `engine/syzygy/` is [Pyrrhic](https://github.com/AndyGrant/Pyrrhic), by Ronald
   de Man, Basil, Jon Dart and Andrew Grant, under its own MIT-style license.
 - Nets are trained with [bullet](https://github.com/jw1912/bullet).

@@ -138,6 +138,39 @@ const OFFSETS: ([[[u32; 64]; 12]; 12], usize) = {
 };
 const _: () = assert!(OFFSETS.1 == FEATURES);
 
+/// The (attacker, victim) pairs that are features, in index order.
+pub const PAIRS: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < 144 {
+        if pair_is_feature(i / 12, i % 12) {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+};
+
+/// The pair (0..PAIRS) of every feature: a pair's features are one contiguous
+/// range, and the pairs come in the order of their ranges (one pair has none).
+pub fn feature_pairs() -> Vec<u16> {
+    let mut out = Vec::with_capacity(FEATURES);
+    let mut pair = 0u16;
+    for a in 0..12 {
+        for v in 0..12 {
+            if !pair_is_feature(a, v) {
+                continue;
+            }
+            assert_eq!(OFFSETS.0[a][v][0] as usize, out.len());
+            let size: u32 = (0..64).map(|from| targets(a, v, from).count_ones()).sum();
+            out.extend(std::iter::repeat(pair).take(size as usize));
+            pair += 1;
+        }
+    }
+    assert_eq!((out.len(), usize::from(pair)), (FEATURES, PAIRS));
+    out
+}
+
 pub fn index(a: usize, from: usize, v: usize, to: usize) -> Option<usize> {
     let offset = OFFSETS.0[a][v][from];
     if offset == u32::MAX || (mutual(a, v) && to < from) {
