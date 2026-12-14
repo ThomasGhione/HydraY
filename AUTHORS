@@ -1,0 +1,19 @@
+HydraY Chess Engine - Authors and Copyright Holders
+
+Copyright (C) 2022-2026:
+
+- Thomas Ghione
+- Andrea Vaccari
+- Daniele Ferretti
+- Simone Tomasella
+- Alex Bonello
+
+HydraY is free software, licensed under the GNU General Public License,
+version 3 or (at your option) any later version (GPL-3.0-or-later).
+See LICENSE for the full text of the license.
+
+Third-party components included in this repository retain their original
+copyrights and licenses:
+- engine/syzygy/ (Pyrrhic: api.h, tbchess.c, tbprobe.c, tbprobe.h) - MIT license
+- tests/ut.hpp (boost-ext/ut) - Boost Software License 1.0
+- script/gprof2dot.py (gprof2dot) - GNU Lesser General Public License v3.0+

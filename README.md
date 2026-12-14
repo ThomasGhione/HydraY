@@ -230,4 +230,15 @@ script/        benchmark and analysis helpers
 
 ## License
 
-MIT, see `LICENSE`.
+HydraY is free software: you can redistribute it and/or modify it under the
+terms of the **GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version** (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.
+
+Copyright (C) 2022-2026 Thomas Ghione, Andrea Vaccari, Daniele Ferretti,
+Simone Tomasella, Alex Bonello (see [AUTHORS](AUTHORS)).
+
+Relicensed from MIT to GPLv3+ with contributor consent in
+[#59](https://github.com/ThomasGhione/HydraY/issues/59). Versions up to
+`5.0.0` remain under the MIT license. Third-party components listed in
+[Credits](#credits) and [AUTHORS](AUTHORS) retain their own licenses.

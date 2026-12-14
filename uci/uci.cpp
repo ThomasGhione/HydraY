@@ -1,3 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// HydraY - UCI chess engine
+// Copyright (C) 2022-2026 Thomas Ghione, Andrea Vaccari, Daniele Ferretti,
+//                         Simone Tomasella, Alex Bonello
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 #include "uci.hpp"
 
 #include "../ascii_utils.hpp"
@@ -106,8 +125,8 @@ namespace uci {
 
     void UCI::uci() noexcept {
         std::string out =
-            "id name HydraY 5.0.0\n"
-            "id author Thomas Ghione, Andrea Vaccari, Daniele Ferretti, Simone Tomasella\n"
+            "id name HydraY 5.0.1\n"
+            "id author Thomas Ghione, Andrea Vaccari, Daniele Ferretti, Simone Tomasella, Alex Bonello\n"
             "option name SyzygyPath type string default <empty>\n"
             "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
             "option name EvalFile type string default <empty>\n"
