@@ -139,7 +139,8 @@ inline constexpr int32_t MAX_HISTORY         = 16384;
 inline constexpr int32_t MAX_CAPTURE_HISTORY = 10000;
 
 // --- Correction history ---
-// Weights, scale and gates follow Stockfish 18's search.cpp (see corrhist.hpp).
+// Scale, limit and gates are Stockfish 18's (search.cpp); the weights, update
+// scales and bonus rates started from its values and were retuned with SPSA.
 inline constexpr int     CORR_HIST_BITS       = 14;
 inline constexpr int     CORR_HIST_SIZE       = 1 << CORR_HIST_BITS;
 inline constexpr int32_t CORR_HIST_LIMIT      = 1024;

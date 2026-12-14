@@ -454,7 +454,7 @@ transposition-table probing/storing, aspiration windows, null-move pruning,
 reverse futility pruning, ProbCut, singular extensions, futility pruning,
 late move reductions and pruning, SEE and history pruning, Syzygy WDL probes,
 killer/history/countermove/capture-history/continuation-history move ordering,
-correction history, draw handling (stalemate, repetition, fifty-move,
+correction history (parameters derived from Stockfish 18's, see Credits), draw handling (stalemate, repetition, fifty-move,
 insufficient material), and Lazy SMP parallelism (helper threads share the
 transposition table, each with private heuristics).
 
@@ -498,8 +498,15 @@ script/        benchmark and analysis helpers
   [Chess Programming Wiki](https://www.chessprogramming.org) and the published
   literature on them.
 - Stockfish is a calibration opponent in `tuning/` and is neither shipped nor
-  linked. Its source was read for individual ideas: the correction-history
-  weights and gates follow Stockfish 18, and a few UCI behaviours match it.
+  linked. Its source was read for individual ideas, and a few UCI behaviours
+  match it.
+- The correction history is built on Stockfish 18's parameters: the table
+  weights, update scales, fixed-point scale, limit and gates were carried over
+  numerically from its `search.cpp` (`engine/search/search_constants.hpp`,
+  `corrhist.hpp`). The weights, update scales and bonus rates have since been
+  retuned with SPSA starting from those values; scale, limit and gates are
+  still Stockfish's. Stockfish is GPL-3.0: only numeric constants were taken,
+  no Stockfish code is included.
 - `engine/syzygy/` is [Pyrrhic](https://github.com/AndyGrant/Pyrrhic), by Ronald
   de Man, Basil, Jon Dart and Andrew Grant, under its own MIT-style license.
 - Nets are trained with [bullet](https://github.com/jw1912/bullet).
