@@ -3,8 +3,11 @@
 //
 // THREAT INPUTS (../threats.rs): 63,554 more features, "piece a on s attacks
 // piece v on t", summed into the same 768 accumulator. Their weights l0t are a
-// matrix of their own: no factoriser, a clip of ±127/QA and a save in i8, so
-// that the engine's accumulator still sees QA-scaled values.
+// matrix of their own: a clip of ±127/QA and a save in i8, so that the engine's
+// accumulator still sees QA-scaled values. HYDRAY_L0T_FACTOR=pair adds a factoriser
+// l0tf, one column per (attacker, victim) pair shared by every feature of the pair:
+// a rare feature then starts from what its pair learns on all squares. The save
+// folds it into l0t (and clamps the sum to the i8 range), so the file is unchanged.
 //
 // One hidden layer, not bullet's 16 -> 32 -> 1 example: the second layer costs
 // little but was never validated on a net this size. Adapted from bullet
@@ -73,6 +76,9 @@
 //                           (bias HYDRAY_L1B_INIT, default 0.1), see sanity_deep.rs
 //   HYDRAY_QAT=1            quantisation-aware training: the forward computes what
 //                           the quantised net computes, see QAT below
+//   HYDRAY_L0T_FACTOR=none|pair  threat factoriser (default none, see THREAT INPUTS);
+//                           meant for a run from scratch, the fine-tune starting
+//                           from the folded net without it
 //
 // QAT: bullet's faux_quantise puts a value on the grid of step 1/q in the forward
 // and passes the gradient through unchanged (straight-through). Four places, the
@@ -82,6 +88,8 @@
 // l1w to 1/QB. The tail stays float. Measured on antidead-160sb, 600k holdout
 // positions, float checkpoint against the engine: l1w rounding 14.8 cp rms, l0
 // 3.9, pairwise truncation 2.6 (nnue/tools/qatgap.cpp).
+
+use std::sync::Arc;
 
 use bullet_compiler::tensor::TValue;
 use bullet_lib::{
@@ -143,22 +151,33 @@ const PIECE_INPUTS: usize = 768 * INPUT_BUCKETS;
 // PIECE_INPUTS on. bullet takes the features of the two perspectives in pairs:
 // their threat counts are always equal (a pair of pieces that attack each other
 // is one feature in each perspective, if not always the same one).
-#[derive(Clone, Copy)]
-struct Inputs(ChessBucketsMirrored);
+#[derive(Clone)]
+struct Inputs {
+    pieces: ChessBucketsMirrored,
+    // HYDRAY_L0T_FACTOR=pair: the pair of every threat feature; each active threat
+    // also activates its pair's input, one of threats::PAIRS after the threats.
+    pairs: Option<Arc<Vec<u16>>>,
+}
+
+impl Inputs {
+    fn new(pairs: Option<Arc<Vec<u16>>>) -> Self {
+        Self { pieces: ChessBucketsMirrored::new(BUCKET_LAYOUT), pairs }
+    }
+}
 
 impl SparseInputType for Inputs {
     type RequiredDataType = ChessBoard;
 
     fn num_inputs(&self) -> usize {
-        PIECE_INPUTS + threats::FEATURES
+        PIECE_INPUTS + threats::FEATURES + if self.pairs.is_some() { threats::PAIRS } else { 0 }
     }
 
     fn max_active(&self) -> usize {
-        32 + threats::MAX_ACTIVE
+        32 + threats::MAX_ACTIVE * if self.pairs.is_some() { 2 } else { 1 }
     }
 
     fn map_features<F: FnMut(usize, usize)>(&self, pos: &ChessBoard, mut f: F) {
-        self.0.map_features(pos, &mut f);
+        self.pieces.map_features(pos, &mut f);
         let mut lists = [[0usize; threats::MAX_ACTIVE]; 2];
         let mut counts = [0usize; 2];
         // The record is stored from the side to move, the opponent's king already in
@@ -182,10 +201,16 @@ impl SparseInputType for Inputs {
         for k in 0..counts[0] {
             f(PIECE_INPUTS + lists[0][k], PIECE_INPUTS + lists[1][k]);
         }
+        if let Some(pairs) = &self.pairs {
+            let base = PIECE_INPUTS + threats::FEATURES;
+            for k in 0..counts[0] {
+                f(base + usize::from(pairs[lists[0][k]]), base + usize::from(pairs[lists[1][k]]));
+            }
+        }
     }
 
     fn shorthand(&self) -> String {
-        format!("{}+threats", self.0.shorthand())
+        format!("{}+threats{}", self.pieces.shorthand(), if self.pairs.is_some() { "+pairs" } else { "" })
     }
 
     fn description(&self) -> String {
@@ -331,6 +356,14 @@ fn main() {
     let revive = env_or("HYDRAY_REVIVE", 0) != 0;
     let l1b_init: f32 = env_or("HYDRAY_L1B_INIT", if revive { 0.1 } else { 0.0 });
     let qat = env_or("HYDRAY_QAT", 0) != 0;
+    let l0t_factor: String = env_or("HYDRAY_L0T_FACTOR", "none".to_string());
+    let factor = match l0t_factor.as_str() {
+        "none" => false,
+        "pair" => true,
+        other => panic!("HYDRAY_L0T_FACTOR={other}: none or pair"),
+    };
+    assert!(!(factor && qat), "HYDRAY_L0T_FACTOR=pair is for runs from scratch: the QAT fine-tune starts from the folded net");
+    let feature_pairs = factor.then(|| Arc::new(threats::feature_pairs()));
     assert!(!revive || !init_net.is_empty(), "HYDRAY_REVIVE needs HYDRAY_INIT_NET");
     let lr_scheduler = match lr_kind.as_str() {
         "step" => {
@@ -353,7 +386,7 @@ fn main() {
     println!(
         "recipe: lr {lr_kind} {lr_start} (final {lr_final}), lr_steps '{lr_steps}', warmup {warmup}, wdl {wdl_weight}, \
          eval_scale {eval_scale}, loss {loss}, l1b_init {l1b_init}, float_clip {float_clip}, init_net '{init_net}', \
-         revive {revive}, qat {qat}"
+         revive {revive}, qat {qat}, l0t_factor {l0t_factor}"
     );
 
     let init = (!init_net.is_empty()).then(|| {
@@ -364,10 +397,34 @@ fn main() {
         b
     });
 
+    // The saved l0t is l0t + its pair's column of l0tf, clamped to what i8 holds at QA.
+    let l0t_format = if factor {
+        let pairs = feature_pairs.clone().unwrap();
+        SavedFormat::id("l0t").transform(move |store, mut weights| {
+            let pair_cols = store.get("l0tf").values.f32();
+            let limit = f32::from(i8::MAX) / f32::from(QA);
+            let mut clamped = 0usize;
+            for (feature, &pair) in pairs.iter().enumerate() {
+                let col = &pair_cols[usize::from(pair) * HIDDEN_SIZE..][..HIDDEN_SIZE];
+                for (w, &f) in weights[feature * HIDDEN_SIZE..][..HIDDEN_SIZE].iter_mut().zip(col) {
+                    *w += f;
+                    if w.abs() > limit {
+                        *w = w.clamp(-limit, limit);
+                        clamped += 1;
+                    }
+                }
+            }
+            println!("l0t + l0tf: {clamped} weights clamped to the i8 range");
+            weights
+        })
+    } else {
+        SavedFormat::id("l0t")
+    };
+
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
         .optimiser(AdamW)
-        .inputs(Inputs(ChessBucketsMirrored::new(BUCKET_LAYOUT)))
+        .inputs(Inputs::new(feature_pairs.clone()))
         .output_buckets(MaterialCount::<OUTPUT_BUCKETS>)
         .save_format(&[
             SavedFormat::id("l0w")
@@ -384,7 +441,7 @@ fn main() {
             SavedFormat::id("l1b"),
             SavedFormat::id("l2w").transpose(),
             SavedFormat::id("l2b"),
-            SavedFormat::id("l0t").round().quantise::<i8>(QA),
+            l0t_format.round().quantise::<i8>(QA),
         ])
         .loss_fn(if pow25 {
             |output, target| output.sigmoid().power_error(target, 2.5)
@@ -415,10 +472,17 @@ fn main() {
             }
             // The threat columns after the piece columns: bullet keeps a matrix
             // column-major, so that is the two buffers end to end.
-            l0.weights = l0.weights
+            let mut columns = l0.weights
                 .reshape((HIDDEN_SIZE * PIECE_INPUTS, 1))
-                .concat(l0t.reshape((HIDDEN_SIZE * threats::FEATURES, 1)))
-                .reshape((HIDDEN_SIZE, PIECE_INPUTS + threats::FEATURES));
+                .concat(l0t.reshape((HIDDEN_SIZE * threats::FEATURES, 1)));
+            // The pair columns last, as the inputs number them. Not quantised in the
+            // forward: the factoriser is for runs from scratch, QAT fine-tunes without it.
+            if factor {
+                let l0tf = builder.new_weights("l0tf", Shape::new(HIDDEN_SIZE, threats::PAIRS), InitSettings::Zeroed);
+                columns = columns.concat(l0tf.reshape((HIDDEN_SIZE * threats::PAIRS, 1)));
+            }
+            let inputs = PIECE_INPUTS + threats::FEATURES + if factor { threats::PAIRS } else { 0 };
+            l0.weights = columns.reshape((HIDDEN_SIZE, inputs));
 
             // l1's inputs are all >= 0, so with a zero bias a neuron can fall below
             // zero for every input and never fire again: HYDRAY_L1B_INIT.
@@ -465,11 +529,15 @@ fn main() {
     trainer.optimiser.set_params_for_weight("l0f", stricter);
     let threat_clip = f32::from(i8::MAX) / f32::from(QA);
     trainer.optimiser.set_params_for_weight("l0t", AdamWParams { max_weight: threat_clip, min_weight: -threat_clip, ..Default::default() });
+    if factor {
+        trainer.optimiser.set_params_for_weight("l0tf", AdamWParams { max_weight: threat_clip, min_weight: -threat_clip, ..Default::default() });
+    }
     let float_tail = AdamWParams { max_weight: float_clip, min_weight: -float_clip, ..Default::default() };
     for id in ["l1b", "l2w", "l2b"] {
         trainer.optimiser.set_params_for_weight(id, float_tail);
     }
 
+    let last_quantised = format!("checkpoints/{net_id}-{stage_end}/quantised.bin");
     let schedule = TrainingSchedule {
         net_id,
         eval_scale,
@@ -516,6 +584,15 @@ fn main() {
     for (label, fen) in SANITY_FENS {
         println!("{label}: {}", trainer.eval(fen));
     }
+    // The saved l0t folds l0tf in: the quantised file must evaluate like the model,
+    // up to quantisation (tens of cp at most); a layout error misses by hundreds.
+    if factor && std::path::Path::new(&last_quantised).exists() {
+        let saved = sanity_deep::load(&last_quantised);
+        for (label, fen) in SANITY_FENS {
+            let ours = trainer.eval(fen) * SCALE as f32;
+            println!("fold check {label}: bullet {ours:.1} cp, saved net {} cp", sanity_deep::evaluate(&saved, fen));
+        }
+    }
 }
 
 // The inputs bullet trains on must be the oracle's: cargo test --features train --bin trainer_deep
@@ -534,7 +611,7 @@ mod tests {
         for fen in SANITY_FENS.iter().map(|(_, fen)| *fen).chain(extra) {
             let pos: ChessBoard = format!("{fen} | 0 | 0.5").parse().unwrap();
             let (mut stm, mut ntm) = (Vec::new(), Vec::new());
-            Inputs(ChessBucketsMirrored::new(BUCKET_LAYOUT)).map_features(&pos, |s, n| {
+            Inputs::new(None).map_features(&pos, |s, n| {
                 stm.push(s);
                 ntm.push(n);
             });
@@ -562,6 +639,35 @@ mod tests {
         // Check decimal formatting used by the notebook's recipe-line assertion.
         assert_eq!(format!("{}", "0.00005".parse::<f32>().unwrap()), "0.00005");
         assert_eq!(format!("{}", "0.0000025".parse::<f32>().unwrap()), "0.0000025");
+    }
+
+    #[test]
+    fn feature_pairs_follow_the_index() {
+        let pairs = threats::feature_pairs();
+        let mut pair = 0u16;
+        for a in 0..12 {
+            for v in 0..12 {
+                if !threats::pair_is_feature(a, v) {
+                    continue;
+                }
+                let mut seen = 0;
+                for from in 0..64 {
+                    for to in 0..64 {
+                        if let Some(i) = threats::index(a, from, v, to) {
+                            // A pawn never stands on a back rank: no feature there.
+                            let pawn_on_back_rank = v % 6 == 0 && (to / 8 == 0 || to / 8 == 7);
+                            if threats::attacks(a, from, 0) & (1u64 << to) != 0 && !pawn_on_back_rank {
+                                assert_eq!(pairs[i], pair, "a {a} v {v} from {from} to {to}");
+                                seen += 1;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(seen, pairs.iter().filter(|&&p| p == pair).count(), "a {a} v {v}");
+                pair += 1;
+            }
+        }
+        assert_eq!(usize::from(pair), threats::PAIRS);
     }
 
     #[test]
