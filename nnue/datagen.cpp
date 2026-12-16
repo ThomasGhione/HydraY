@@ -27,10 +27,9 @@
 #include <cmath>
 #include <csignal>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -151,16 +150,9 @@ void onStopSignal(int) { g_stop.store(true, std::memory_order_release); }
 std::string jsonString(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += c;
-        } else if (static_cast<unsigned char>(c) < 0x20) {
-            char esc[8];
-            std::snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned char>(c));
-            out += esc;
-        } else {
-            out += c;
-        }
+        if (c == '"' || c == '\\') out += {'\\', c};
+        else if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<unsigned char>(c));
+        else out += c;
     }
     return out + "\"";
 }
@@ -279,20 +271,12 @@ public:
     // At exit: an empty .part is removed, a partial one sealed when asked.
     void close(bool sealPartial) {
         std::lock_guard lock(mutex_);
-        if (shardSize_ == 0) {
-            out_.close();
-            return;
-        }
-        if (inShard_ == 0) {
-            out_.close();
-            std::error_code ec;
-            std::filesystem::remove(partPath(), ec);
-            std::filesystem::remove(partSidecarPath(), ec);
-        } else if (sealPartial) {
-            seal(sidecarText());
-        } else {
-            out_.close();
-        }
+        if (shardSize_ != 0 && inShard_ > 0 && sealPartial) seal(sidecarText());
+        else out_.close();
+        if (shardSize_ == 0 || inShard_ > 0) return;
+        std::error_code ec;
+        std::filesystem::remove(partPath(), ec);
+        std::filesystem::remove(partSidecarPath(), ec);
     }
 
     std::string pattern() const {
@@ -331,9 +315,8 @@ private:
     // The manifest goes down before the rename: a sealed .bin always has one.
     bool seal(const std::string& settingsObject) {
         out_.close();
-        char sealedAt[32];
-        const std::time_t now = std::time(nullptr);
-        std::strftime(sealedAt, sizeof(sealedAt), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&now));
+        const std::string sealedAt = std::format("{:%Y-%m-%dT%H:%M:%SZ}",
+            std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
         // settingsObject is "{...}": the shard fields go in front of its keys.
         const std::string body = settingsObject.size() > 2
             ? "," + settingsObject.substr(1, settingsObject.find_last_of('}') - 1)
@@ -373,11 +356,7 @@ private:
         return openFile(partPath());
     }
 
-    std::string stemPath(int index) const {
-        char digits[16];
-        std::snprintf(digits, sizeof(digits), "%04d", index);
-        return prefix_ + ".s" + digits;
-    }
+    std::string stemPath(int index) const { return std::format("{}.s{:04d}", prefix_, index); }
     std::string stemPath() const { return stemPath(index_); }
     std::string sealedPath() const { return stemPath() + ".bin"; }
     std::string partPath(int index) const { return stemPath(index) + ".bin.part"; }
@@ -427,9 +406,7 @@ std::string randomEndgameFen(std::mt19937_64& rng) {
 
         const int wk = static_cast<int>(rng() % 64);
         const int bk = static_cast<int>(rng() % 64);
-        const int fileGap = std::abs((wk % 8) - (bk % 8));
-        const int rankGap = std::abs((wk / 8) - (bk / 8));
-        if (fileGap <= 1 && rankGap <= 1) continue; // kings touching (or equal)
+        if (wk == bk || (pieces::KING_ATTACKS[wk] >> bk & 1)) continue; // kings touching (or equal)
         sq[static_cast<size_t>(wk)] = 'K';
         sq[static_cast<size_t>(bk)] = 'k';
 
@@ -446,8 +423,7 @@ std::string randomEndgameFen(std::mt19937_64& rng) {
             for (int probe = 0; probe < 32; ++probe) {
                 const int s = lo + static_cast<int>(rng() % static_cast<uint64_t>(hi - lo));
                 if (sq[static_cast<size_t>(s)] != '.') continue;
-                sq[static_cast<size_t>(s)] = white
-                    ? piece : static_cast<char>(piece - 'A' + 'a');
+                sq[static_cast<size_t>(s)] = white ? piece : ascii::toLower(piece);
                 break;
             }
         }
@@ -494,15 +470,10 @@ std::string randomChess324Fen(std::mt19937_64& rng) {
 uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) {
     using chess::Board;
 
-    std::string seedFen;
-    if (endgameSeed) {
-        seedFen = randomEndgameFen(w.rng);
-        if (seedFen.empty()) {
-            g_discardedSeeds.fetch_add(1, std::memory_order_relaxed);
-            return 0;
-        }
-    } else if (g_chess324) {
-        seedFen = randomChess324Fen(w.rng);
+    const std::string seedFen = endgameSeed ? randomEndgameFen(w.rng) : g_chess324 ? randomChess324Fen(w.rng) : "";
+    if (endgameSeed && seedFen.empty()) {
+        g_discardedSeeds.fetch_add(1, std::memory_order_relaxed);
+        return 0;
     }
     Board b = seedFen.empty() ? Board{} : Board{seedFen};
 
@@ -671,9 +642,7 @@ uint64_t countExistingPositions(const std::string& outPrefix) {
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         const std::string name = entry.path().filename().string();
         if (name.starts_with(stem) && (name.ends_with(".bin") || name.ends_with(".bin.part"))) {
-            std::error_code sizeEc;
-            const uint64_t sz = fs::file_size(entry.path(), sizeEc);
-            if (!sizeEc) bytes += sz;
+            if (const uint64_t sz = entry.file_size(ec); !ec) bytes += sz;
         }
     }
     return bytes / sizeof(BulletRecord);
@@ -728,9 +697,7 @@ std::string netFingerprint(const char* netPath) {
         ? std::span(reinterpret_cast<const unsigned char*>(file.data()), file.size()) : embeddedNet();
     uint64_t h = 0xcbf29ce484222325ULL;
     for (const unsigned char c : data) h = (h ^ c) * 0x100000001b3ULL;
-    char hex[17];
-    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
-    return hex;
+    return std::format("{:016x}", h);
 }
 
 // Held for the whole run: a second datagen on the same --out would write
@@ -821,10 +788,7 @@ bool parseDatagenArgs(int argc, char* argv[], DatagenOptions& o) {
             value = argv[i] + eq + 1;
             flag.resize(eq);
         }
-        if (flag == "--help" || flag == "-h") {
-            o.help = true;
-            return true;
-        }
+        if (flag == "--help" || flag == "-h") return o.help = true;
         if (flag == "--seal-on-exit") {
             o.sealOnExit = true;
             continue;
@@ -917,8 +881,7 @@ int runDatagen(int argc, char* argv[]) {
     const std::string metaPath = opts.outPrefix + ".meta";
     const MetaCounters resumedMeta = loadMeta(metaPath);
     if (!lockPrefix(opts.outPrefix)) return 1;
-    g_dataDir = std::filesystem::path(opts.outPrefix).parent_path().string();
-    if (g_dataDir.empty()) g_dataDir = ".";
+    g_dataDir = parent.empty() ? "." : parent.string();
     g_minFreeBytes = opts.minFreeGb << 30;
     const std::string machine = opts.machine.empty() ? hostName() : opts.machine;
     // One "key": value per line; the shard fields are added at the seal.
@@ -936,46 +899,30 @@ int runDatagen(int argc, char* argv[]) {
         + ",\n  \"seed\": " + std::to_string(g_benchSeed);
     if (!g_writer.open(opts.outPrefix, opts.shardSize, settings, opts.firstShard)) return 1;
 
-    std::cout << "HydraY datagen - bulletformat self-play data\n"
-              << "  output : " << g_writer.pattern()
-              << (opts.shardSize != 0
-                     ? ", sealed every " + fmtCount(opts.shardSize) + " positions"
-                       + (opts.sealOnExit ? " and at exit" : "")
-                     : std::string(" (never sealed)"))
-              << "\n           writing " << g_writer.currentPath() << " (append)\n"
-              << "  machine: " << machine << "  build: " << opts.build << "\n"
-              << "  resume : " << fmtCount(resumedPositions)
-              << " positions already on disk for this prefix\n"
-              << "  labels : NNUE (" << (opts.netPath != nullptr ? opts.netPath : "embedded")
-              << ", eval scale x" << evalScale() << ")\n"
-              << "  threads: " << opts.threads << "  nodes/move: " << opts.nodesPerMove << "\n"
-              << "  filters: ply>=" << MIN_RECORD_PLY << ", not in check, quiet bestmove, |cp|<="
-              << MAX_RECORD_SCORE_CP << "\n"
-              << "  target : " << fmtCount(g_targetPositions)
-              << " positions (ETA line only; --target)\n"
-              << "  start  : " << (g_chess324 ? "random Chess324 setup" : "standard position")
-              << " + " << OPENING_PLIES_MIN << "-" << OPENING_PLIES_MIN + 1
-              << " random plies (--start)\n"
-              << "  endgame: " << (g_endgameSeedEvery == 1
-                     ? std::string("EVERY game")
-                     : std::string("1 game in ") + std::to_string(g_endgameSeedEvery))
-              << " seeded from a random "
-              << ENDGAME_SEED_MIN_MEN << "-" << ENDGAME_SEED_MAX_MEN
-              << "-man position (fills output bucket 0)"
-              << (g_endgameSeedEvery == 1 ? "  [DEDICATED BATCH]" : "") << "\n"
-              << "  syzygy : " << (tbOn
-                     ? std::string("adjudication ON (") + opts.tbPath + ", "
-                       + std::to_string(g_syzygy.maxPieces()) + "-man)"
-                     : "OFF (no tablebases found - endgames played out)") << "\n"
-              << "  stop   : Ctrl+C / SIGTERM (partial games are discarded)\n"
-              << std::flush;
-
+    const bool everyGame = g_endgameSeedEvery == 1;
+    std::cout << std::format(
+        "HydraY datagen - bulletformat self-play data\n  output : {}{}\n           writing {} (append)\n"
+        "  machine: {}  build: {}\n  resume : {} positions already on disk for this prefix\n"
+        "  labels : NNUE ({}, eval scale x{:g})\n  threads: {}  nodes/move: {}\n"
+        "  filters: ply>={}, not in check, quiet bestmove, |cp|<={}\n"
+        "  target : {} positions (ETA line only; --target)\n  start  : {} + {}-{} random plies (--start)\n"
+        "  endgame: {} seeded from a random {}-{}-man position (fills output bucket 0){}\n  syzygy : {}\n"
+        "  stop   : Ctrl+C / SIGTERM (partial games are discarded)\n",
+        g_writer.pattern(), opts.shardSize != 0
+            ? ", sealed every " + fmtCount(opts.shardSize) + " positions" + (opts.sealOnExit ? " and at exit" : "")
+            : " (never sealed)",
+        g_writer.currentPath(), machine, opts.build, fmtCount(resumedPositions),
+        opts.netPath != nullptr ? opts.netPath : "embedded", evalScale(), opts.threads, opts.nodesPerMove,
+        MIN_RECORD_PLY, MAX_RECORD_SCORE_CP, fmtCount(g_targetPositions),
+        g_chess324 ? "random Chess324 setup" : "standard position", OPENING_PLIES_MIN, OPENING_PLIES_MIN + 1,
+        everyGame ? "EVERY game" : "1 game in " + std::to_string(g_endgameSeedEvery),
+        ENDGAME_SEED_MIN_MEN, ENDGAME_SEED_MAX_MEN, everyGame ? "  [DEDICATED BATCH]" : "",
+        tbOn ? std::format("adjudication ON ({}, {}-man)", opts.tbPath, g_syzygy.maxPieces())
+             : "OFF (no tablebases found - endgames played out)") << std::flush;
     if (g_benchSeed != 0 || g_gameLimit != 0) {
-        std::cout << "  bench  : seed " << g_benchSeed
-                  << (g_benchSeed != 0 ? " (TT and history reset per game)" : " (off)")
-                  << ", games "
-                  << (g_gameLimit != 0 ? std::to_string(g_gameLimit) : std::string("unlimited"))
-                  << "\n" << std::flush;
+        std::cout << std::format("  bench  : seed {}{}, games {}\n", g_benchSeed,
+                                 g_benchSeed != 0 ? " (TT and history reset per game)" : " (off)",
+                                 g_gameLimit != 0 ? std::to_string(g_gameLimit) : "unlimited") << std::flush;
     }
 
     std::vector<std::thread> workers;
@@ -1019,31 +966,25 @@ int runDatagen(int argc, char* argv[]) {
                 / rate / 86400.0
             : 0.0;
         const MetaCounters meta = saveMeta(metaPath, resumedMeta);
-        std::cout << "[datagen] positions " << fmtCount(total)
-                  << " (+" << fmtCount(generated) << " run)"
-                  << "  games " << fmtCount(meta.games)
-                  << "  tb-adj " << fmtCount(meta.tbAdjudications)
-                  << "  eg-seed "
-                  << fmtCount(g_totalEndgameSeeded.load(std::memory_order_relaxed))
-                  << "  discarded " << fmtCount(g_discardedOpenings.load(std::memory_order_relaxed)
-                                                + g_discardedSeeds.load(std::memory_order_relaxed))
-                  << "  pos/s " << static_cast<uint64_t>(rate)
-                  << (g_diskPaused.load(std::memory_order_relaxed) ? "  PAUSED (disk)" : "")
-                  << "  ETA(" << fmtCount(g_targetPositions) << ") "
-                  << std::round(etaDays * 10.0) / 10.0 << " days\n" << std::flush;
+        std::cout << std::format("[datagen] positions {} (+{} run)  games {}  tb-adj {}  eg-seed {}  discarded {}"
+                                 "  pos/s {}{}  ETA({}) {:g} days\n", fmtCount(total), fmtCount(generated),
+                                 fmtCount(meta.games), fmtCount(meta.tbAdjudications),
+                                 fmtCount(g_totalEndgameSeeded.load(std::memory_order_relaxed)),
+                                 fmtCount(g_discardedOpenings.load(std::memory_order_relaxed)
+                                          + g_discardedSeeds.load(std::memory_order_relaxed)),
+                                 static_cast<uint64_t>(rate),
+                                 g_diskPaused.load(std::memory_order_relaxed) ? "  PAUSED (disk)" : "",
+                                 fmtCount(g_targetPositions), std::round(etaDays * 10.0) / 10.0) << std::flush;
     }
 
     for (std::thread& t : workers) t.join();
     g_writer.close(opts.sealOnExit);
     const MetaCounters finalMeta = saveMeta(metaPath, resumedMeta);
-    std::cout << "[datagen] stopped. total positions "
-              << fmtCount(resumedPositions + g_totalPositions.load())
-              << " (+" << fmtCount(g_totalPositions.load()) << " this run)"
-              << "  games " << fmtCount(finalMeta.games)
-              << "  tb-adj " << fmtCount(finalMeta.tbAdjudications)
-              << "  discarded this run: " << g_discardedOpenings.load() << " openings past "
-              << OPENING_MAX_IMBALANCE_CP << " cp, " << g_discardedSeeds.load()
-              << " endgame seeds without a legal position\n";
+    std::cout << std::format("[datagen] stopped. total positions {} (+{} this run)  games {}  tb-adj {}  discarded"
+                             " this run: {} openings past {} cp, {} endgame seeds without a legal position\n",
+                             fmtCount(resumedPositions + g_totalPositions.load()), fmtCount(g_totalPositions.load()),
+                             fmtCount(finalMeta.games), fmtCount(finalMeta.tbAdjudications),
+                             g_discardedOpenings.load(), OPENING_MAX_IMBALANCE_CP, g_discardedSeeds.load());
     return g_exitCode.load();
 }
 
@@ -1062,12 +1003,8 @@ int runDatagenDump(int argc, char* argv[]) {
     }
     const auto bytes = static_cast<uint64_t>(in.tellg());
     in.seekg(0);
-    std::cout << path << ": " << bytes / sizeof(BulletRecord) << " records ("
-              << bytes << " bytes";
-    if (bytes % sizeof(BulletRecord) != 0) {
-        std::cout << ", WARNING: not a multiple of 32";
-    }
-    std::cout << ")\n";
+    std::cout << path << ": " << bytes / sizeof(BulletRecord) << " records (" << bytes << " bytes"
+              << (bytes % sizeof(BulletRecord) != 0 ? ", WARNING: not a multiple of 32" : "") << ")\n";
 
     // FEN is printed in the stm frame: the side to move is always White here,
     // so score/result read as "for the printed White".
