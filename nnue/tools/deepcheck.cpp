@@ -36,14 +36,10 @@ using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: deepcheck <net.bin> [fen]...\n");
-        return 2;
-    }
+    if (argc < 2) return fail(2, "usage: deepcheck <net.bin> [fen]...\n");
     static NetworkDeep net;
     if (!loadFromFile(argv[1], net) || net.fileThreats) {
-        std::fprintf(stderr, "cannot load %s (threat inputs are not supported here)\n", argv[1]);
-        return 1;
+        return fail(1, "cannot load %s (threat inputs are not supported here)\n", argv[1]);
     }
     std::printf("%s: layout OK (%d output buckets, %zu B payload)\n", argv[1],
                 net.fileBuckets, payloadBytes(net.fileBuckets, false));
@@ -60,17 +56,11 @@ int main(int argc, char** argv) {
     alignas(64) int16_t us[HIDDEN], them[HIDDEN];
     NormPos pos;
     for (const auto& c : cases) {
-        if (!parseFenNormPos(c.fen, pos)) {
-            std::fprintf(stderr, "invalid FEN: %s\n", c.fen);
-            return 1;
-        }
+        if (!parseFenNormPos(c.fen, pos)) return fail(1, "invalid FEN: %s\n", c.fen);
         accumulatePos(net, nullptr, pos, us, them);
         const int32_t sc = forwardScalar(net, us, them, pos.outBucket);
         const int32_t sd = forwardSimd(net, us, them, pos.outBucket);
-        if (sc != sd) {
-            std::fprintf(stderr, "scalar/SIMD MISMATCH on '%s': %d vs %d\n", c.label, sc, sd);
-            return 1;
-        }
+        if (sc != sd) return fail(1, "scalar/SIMD MISMATCH on '%s': %d vs %d\n", c.label, sc, sd);
         std::printf("%s: %d cp (stm)\n", c.label, sc);
     }
     return 0;

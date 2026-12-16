@@ -165,31 +165,20 @@ void localSearch(const std::vector<Bits>& zero, size_t words, std::vector<int>& 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::fprintf(stderr, "usage: reorder <in.nnue> <positions.fen|data.bin> <out.nnue> [max_positions]\n");
-        return 2;
-    }
+    if (argc < 4) return fail(2, "usage: reorder <in.nnue> <positions.fen|data.bin> <out.nnue> [max_positions]\n");
     uint64_t limit = 0;
-    if (argc > 4 && (!parseU64(argv[4], limit) || limit == 0)) {
-        std::fprintf(stderr, "invalid max_positions: %s\n", argv[4]);
-        return 2;
-    }
+    if (argc > 4 && (!parseU64(argv[4], limit) || limit == 0)) return fail(2, "invalid max_positions: %s\n", argv[4]);
 
     auto net = std::make_unique<NetworkDeep>();
     std::vector<int8_t> rawL0t;
-    if (!loadNetAndRawThreats(argv[1], *net, rawL0t)) {
-        std::fprintf(stderr, "cannot load %s\n", argv[1]);
-        return 1;
-    }
+    if (!loadNetAndRawThreats(argv[1], *net, rawL0t)) return fail(1, "cannot load %s\n", argv[1]);
     const int8_t* rawL0tPtr = net->fileThreats ? rawL0t.data() : nullptr;
 
     // --- activation statistics ---
     bool isBinary = false;
     const std::vector<NormPos> positions = loadPositions(argv[2], limit, isBinary);
     if (positions.size() < 500) {
-        std::fprintf(stderr, "only %zu valid positions in %s: thousands are needed\n",
-                     positions.size(), argv[2]);
-        return 1;
+        return fail(1, "only %zu valid positions in %s: thousands are needed\n", positions.size(), argv[2]);
     }
     size_t words = 0;
     const std::vector<Bits> zero = buildZeroBits(*net, rawL0tPtr, positions, words);
@@ -238,7 +227,7 @@ int main(int argc, char** argv) {
 
     // --- write, in the layout of the source file ---
     std::FILE* f = std::fopen(argv[3], "wb");
-    if (f == nullptr) { std::fprintf(stderr, "cannot write %s\n", argv[3]); return 1; }
+    if (f == nullptr) return fail(1, "cannot write %s\n", argv[3]);
     bool ok = true;
     const auto wr = [&](const void* p, size_t n, int = 1) { ok = ok && std::fwrite(p, 1, n, f) == n; };
     forEachFileBlock(std::as_const(*out), net->fileBuckets, wr);
@@ -247,7 +236,7 @@ int main(int argc, char** argv) {
                           - payloadBytes(net->fileBuckets, net->fileThreats);
     for (size_t i = 0; i < padBytes && ok; ++i) ok = std::fputc(PAD_TAG[i % 6], f) != EOF;
     std::fclose(f);
-    if (!ok) { std::fprintf(stderr, "incomplete write\n"); return 1; }
+    if (!ok) return fail(1, "incomplete write\n");
 
     // --- check: the reordered net computes the SAME function ---
     auto back = std::make_unique<NetworkDeep>();
@@ -255,8 +244,7 @@ int main(int argc, char** argv) {
     if (!loadNetAndRawThreats(argv[3], *back, backRawL0t)
         || back->fileBuckets != net->fileBuckets
         || back->fileThreats != net->fileThreats) {
-        std::fprintf(stderr, "the written file does not load back in the source layout\n");
-        return 1;
+        return fail(1, "the written file does not load back in the source layout\n");
     }
     const int8_t* backRawL0tPtr = back->fileThreats ? backRawL0t.data() : nullptr;
 
@@ -289,9 +277,8 @@ int main(int argc, char** argv) {
     }
 
     if (badSimd != 0 || badPos != 0) {
-        std::fprintf(stderr, "\nCHECK FAILED: simd=%ld/%ld pos=%ld/%zu - the file is NOT valid\n",
-                     badSimd, checksSimd, badPos, positions.size());
-        return 1;
+        return fail(1, "\nCHECK FAILED: simd=%ld/%ld pos=%ld/%zu - the file is NOT valid\n",
+                    badSimd, checksSimd, badPos, positions.size());
     }
     std::printf("check: %ld forward + %zu position comparisons, identical evaluations\n",
                 checksSimd, positions.size());

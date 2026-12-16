@@ -42,25 +42,16 @@ using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
 
 int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <net> <data.bin> [offset] [count]\n", argv[0]);
-        return 2;
-    }
+    if (argc < 3) return fail(2, "usage: %s <net> <data.bin> [offset] [count]\n", argv[0]);
     auto net = std::make_unique<NetworkDeep>();
     std::vector<int8_t> rawL0t;
-    if (!loadNetAndRawThreats(argv[1], *net, rawL0t)) {
-        std::fprintf(stderr, "cannot load %s\n", argv[1]);
-        return 1;
-    }
+    if (!loadNetAndRawThreats(argv[1], *net, rawL0t)) return fail(1, "cannot load %s\n", argv[1]);
     const int8_t* rawL0tPtr = net->fileThreats ? rawL0t.data() : nullptr;
 
     const uint64_t offset = argc > 3 ? std::stoull(argv[3]) : 1'000'000;
     const uint64_t count = argc > 4 ? std::stoull(argv[4]) : 600'000;
     const std::vector<Record> recs = readRecords(argv[2], offset, count);
-    if (recs.empty()) {
-        std::fprintf(stderr, "no records at offset %" PRIu64 " of %s\n", offset, argv[2]);
-        return 1;
-    }
+    if (recs.empty()) return fail(1, "no records at offset %" PRIu64 " of %s\n", offset, argv[2]);
 
     // The engine's slots: a file with fewer buckets fills consecutive slots with
     // the same head, so slot / share is the file's bucket.

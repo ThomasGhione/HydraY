@@ -142,9 +142,7 @@ void scanRange(const NetworkDeep& net, const std::string& path, const Options& o
             out.count[bucket] += 1;
             out.absScore += std::abs(static_cast<double>(r.score));
             if (r.result < 3) out.result[r.result] += 1;
-            if (dump.is_open()) {
-                dumpBuf.push_back(static_cast<int16_t>(std::clamp(cp, -32000, 32000)));
-            }
+            if (dump.is_open()) dumpBuf.push_back(static_cast<int16_t>(std::clamp(cp, -32000, 32000)));
         }
         if (dump.is_open() && !dumpBuf.empty()) {
             dump.write(reinterpret_cast<const char*>(dumpBuf.data()),
@@ -158,7 +156,7 @@ void scanRange(const NetworkDeep& net, const std::string& path, const Options& o
 // bug would move the loss by exactly the amount we are trying to measure.
 bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
+    if (!in) return fail(false, "cannot open %s\n", path.c_str());
 
     std::vector<int16_t> accUs(HIDDEN), accThem(HIDDEN), fenUs(HIDDEN), fenThem(HIDDEN);
     Record r{};
@@ -171,21 +169,14 @@ bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
         const int bucket = pos.outBucket;
         const int32_t simd = forwardSimd(net, accUs.data(), accThem.data(), bucket);
         const int32_t scal = forwardScalar(net, accUs.data(), accThem.data(), bucket);
-        if (simd != scal) {
-            std::fprintf(stderr, "record %" PRIu64 ": simd %d != scalar %d\n", i, simd, scal);
-            return false;
-        }
+        if (simd != scal) return fail(false, "record %" PRIu64 ": simd %d != scalar %d\n", i, simd, scal);
 
         const std::string fen = NNUE::recordToFen(r);
         NormPos fenPos;
-        if (!parseFenNormPos(fen, fenPos)) {
-            std::fprintf(stderr, "record %" PRIu64 ": FEN path rejected '%s'\n", i, fen.c_str());
-            return false;
-        }
+        if (!parseFenNormPos(fen, fenPos)) return fail(false, "record %" PRIu64 ": FEN path rejected '%s'\n", i, fen.c_str());
         accumulatePos(net, nullptr, fenPos, fenUs.data(), fenThem.data());
         if (fenPos.outBucket != bucket || fenUs != accUs || fenThem != accThem) {
-            std::fprintf(stderr, "record %" PRIu64 ": record decoder disagrees with the FEN path\n%s\n", i, fen.c_str());
-            return false;
+            return fail(false, "record %" PRIu64 ": record decoder disagrees with the FEN path\n%s\n", i, fen.c_str());
         }
         if (i < 3) {
             std::printf("  %s | score %6d | result %d | bucket %d | eval %6d\n",
@@ -200,11 +191,9 @@ bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr,
-            "usage: holdoutloss <net.bin> <data.bin> [--offset N] [--count N]\n"
-            "                   [--threads N] [--wdl F] [--scale F] [--selfcheck N]\n"
-            "                   [--dumpevals FILE]\n");
-        return 2;
+        return fail(2, "usage: holdoutloss <net.bin> <data.bin> [--offset N] [--count N]\n"
+                       "                   [--threads N] [--wdl F] [--scale F] [--selfcheck N]\n"
+                       "                   [--dumpevals FILE]\n");
     }
     const std::string netPath = argv[1];
     const std::string dataPath = argv[2];
@@ -220,48 +209,36 @@ int main(int argc, char** argv) {
         else if (a == "--wdl" && hasValue)     { opt.blend = std::atof(argv[++i]); }
         else if (a == "--dumpevals" && hasValue) { opt.dumpEvals = argv[++i]; }
         else if (a == "--scale" && hasValue)   { opt.scale = std::atof(argv[++i]); }
-        else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); return 2; }
+        else return fail(2, "unknown option: %s\n", a.c_str());
     }
-    if (opt.blend < 0.0 || opt.blend > 1.0 || opt.scale <= 0.0) {
-        std::fprintf(stderr, "wdl must be in [0,1] and scale positive\n");
-        return 2;
-    }
+    if (opt.blend < 0.0 || opt.blend > 1.0 || opt.scale <= 0.0) return fail(2, "wdl must be in [0,1] and scale positive\n");
 
     // Format by file size, exactly as the engine's activateEmbedded does.
     static NetworkDeep net;
     {
         std::ifstream nf(netPath, std::ios::binary | std::ios::ate);
-        if (!nf) { std::fprintf(stderr, "cannot open net: %s\n", netPath.c_str()); return 1; }
+        if (!nf) return fail(1, "cannot open net: %s\n", netPath.c_str());
         const auto netBytes = static_cast<size_t>(nf.tellg());
         if (layoutForFileSize(netBytes).buckets == 0) {
-            std::fprintf(stderr, "%s: %zu bytes is no known format (%zu or %zu)\n", netPath.c_str(), netBytes,
-                         fileBytes(OUTPUT_BUCKETS, false), fileBytes(LEGACY_OUTPUT_BUCKETS, false));
-            return 1;
+            return fail(1, "%s: %zu bytes is no known format (%zu or %zu)\n", netPath.c_str(), netBytes,
+                        fileBytes(OUTPUT_BUCKETS, false), fileBytes(LEGACY_OUTPUT_BUCKETS, false));
         }
         // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
         // net, consecutive rows share a head but still split the piece counts.
         if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
-            std::fprintf(stderr, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
-            return 1;
+            return fail(1, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
         }
         std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
     }
 
     std::ifstream probe(dataPath, std::ios::binary | std::ios::ate);
-    if (!probe) {
-        std::fprintf(stderr, "cannot open data: %s\n", dataPath.c_str());
-        return 1;
-    }
+    if (!probe) return fail(1, "cannot open data: %s\n", dataPath.c_str());
     const auto bytes = static_cast<uint64_t>(probe.tellg());
     if (bytes % sizeof(Record) != 0) {
-        std::fprintf(stderr, "%s: %" PRIu64 " bytes is not a whole number of 32-byte records\n", dataPath.c_str(), bytes);
-        return 1;
+        return fail(1, "%s: %" PRIu64 " bytes is not a whole number of 32-byte records\n", dataPath.c_str(), bytes);
     }
     const uint64_t total = bytes / sizeof(Record);
-    if (opt.offset >= total) {
-        std::fprintf(stderr, "offset %" PRIu64 " is past the end (%" PRIu64 " records)\n", opt.offset, total);
-        return 1;
-    }
+    if (opt.offset >= total) return fail(1, "offset %" PRIu64 " is past the end (%" PRIu64 " records)\n", opt.offset, total);
     const uint64_t avail = total - opt.offset;
     const uint64_t n = (opt.count == 0) ? avail : std::min(opt.count, avail);
 
@@ -294,10 +271,7 @@ int main(int argc, char** argv) {
     const uint64_t seen = std::accumulate(std::begin(all.count), std::end(all.count), uint64_t{0});
     const double lossSum = std::accumulate(std::begin(all.loss), std::end(all.loss), 0.0);
     const double errSum = std::accumulate(std::begin(all.absErr), std::end(all.absErr), 0.0);
-    if (seen == 0) {
-        std::fprintf(stderr, "no records read\n");
-        return 1;
-    }
+    if (seen == 0) return fail(1, "no records read\n");
 
     const auto n1 = static_cast<double>(seen);
     std::printf("loss                 %.7f\n", lossSum / n1);

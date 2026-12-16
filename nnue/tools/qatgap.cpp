@@ -114,27 +114,21 @@ bool loadWeights(const char* path, FloatNet& net) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::fprintf(stderr, "usage: qatgap <weights.bin> <quantised.bin> <data.bin> [--offset N] [--count N]\n");
-        return 2;
-    }
+    if (argc < 4) return fail(2, "usage: qatgap <weights.bin> <quantised.bin> <data.bin> [--offset N] [--count N]\n");
     uint64_t offset = 0, count = 600'000;
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasValue = i + 1 < argc;
         if (a == "--offset" && hasValue)     { if (!parseU64(argv[++i], offset)) return 2; }
         else if (a == "--count" && hasValue) { if (!parseU64(argv[++i], count)) return 2; }
-        else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); return 2; }
+        else return fail(2, "unknown option: %s\n", a.c_str());
     }
 
     static FloatNet fl;
-    if (!loadWeights(argv[1], fl)) { std::fprintf(stderr, "cannot read %s as bullet weights\n", argv[1]); return 1; }
+    if (!loadWeights(argv[1], fl)) return fail(1, "cannot read %s as bullet weights\n", argv[1]);
     static NetworkDeep q;
-    if (!loadFromFile(argv[2], q) || q.fileThreats) { std::fprintf(stderr, "cannot load %s (threat inputs are not supported here)\n", argv[2]); return 1; }
-    if (fl.ob != q.fileBuckets) {
-        std::fprintf(stderr, "%d output buckets in the weights, %d in the net\n", fl.ob, q.fileBuckets);
-        return 1;
-    }
+    if (!loadFromFile(argv[2], q) || q.fileThreats) return fail(1, "cannot load %s (threat inputs are not supported here)\n", argv[2]);
+    if (fl.ob != q.fileBuckets) return fail(1, "%d output buckets in the weights, %d in the net\n", fl.ob, q.fileBuckets);
     // A file bucket covers OUTPUT_BUCKETS / ob consecutive engine buckets.
     const int span = OUTPUT_BUCKETS / fl.ob;
 
@@ -149,11 +143,11 @@ int main(int argc, char** argv) {
             for (int i = 0; i < HIDDEN; ++i)
                 if (std::lround(fl.l1w[(size_t(b) * L1_SIZE + o) * HIDDEN + i] * QB) != q.l1w[b * span][o][i]) ++bad1;
     std::printf("same net: %ld l0w and %ld l1w values differ from round(float * Q)\n", bad0, bad1);
-    if (bad0 > 100 || bad1 > 100) { std::fprintf(stderr, "not the same net\n"); return 1; }
+    if (bad0 > 100 || bad1 > 100) return fail(1, "not the same net\n");
 
     const std::vector<Record> recs = readRecords(argv[3], offset, count);
     const auto got = static_cast<long>(recs.size());
-    if (got == 0) { std::fprintf(stderr, "no records in %s at %" PRIu64 "\n", argv[3], offset); return 1; }
+    if (got == 0) return fail(1, "no records in %s at %" PRIu64 "\n", argv[3], offset);
 
     enum { A, D, B, C, N };
     double loss[N] = {}, sq[N] = {}, mean[N] = {}, worst = 0.0;

@@ -33,7 +33,9 @@
 #include <charconv>
 #include <cinttypes>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -250,6 +252,16 @@ inline bool loadNetAndRawThreats(const char* path, NetworkDeep& net, std::vector
     rawL0t.assign(net.fileThreats ? blob.begin() + static_cast<std::ptrdiff_t>(off) : blob.end(),
                   net.fileThreats ? blob.begin() + static_cast<std::ptrdiff_t>(off + THREAT_BYTES) : blob.end());
     return true;
+}
+
+// Prints the printf-style message to stderr and returns code.
+template<class R>
+[[gnu::format(printf, 2, 3)]] R fail(R code, const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(stderr, fmt, args);
+    va_end(args);
+    return code;
 }
 
 inline double sigmoid(double x) noexcept { return 1.0 / (1.0 + std::exp(-x)); }
