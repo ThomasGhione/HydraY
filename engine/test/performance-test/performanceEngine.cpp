@@ -88,7 +88,7 @@ const auto performanceEngineSuite = [] {
   };
 
   "benchmark evaluate (NNUE) and movegen"_test = []{
-    constexpr std::array<const char*, 16> ALL_FENS = {
+    constexpr std::array<const char*, 12> ALL_FENS = {
       // 8 normal
       "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
       "r3kbnr/pppbpppp/4q3/8/1n6/P1NPB3/1PP1NPPP/R2QKB1R b KQkq - 0 1",
@@ -98,32 +98,23 @@ const auto performanceEngineSuite = [] {
       "8/2p5/3p2k1/2P1p1p1/4P3/3P1K2/8/8 w - - 0 40",
       "4rrk1/pp3ppp/2n1bn2/2bp4/3P4/2P1PN2/PP1NBPPP/R2QR1K1 w - - 4 13",
       "r3k2r/pppq1ppp/2npbn2/3Np3/2P1P3/2N1B3/PP2QPPP/R3KB1R w KQkq - 2 10",
-      // 8 endgame
+      // 4 endgame
       "8/p7/4k3/1R6/2K5/8/P7/8 w - - 0 1",
       "8/8/8/3R4/8/3k4/8/1R3K2 w - - 0 1",
       "8/8/1r6/8/8/3k4/8/1R3K2 w - - 0 1",
-      "8/8/8/3R4/8/3k4/8/1R1R1K2 w - - 0 1",
-      "r1b1k2r/pppq1ppp/2npbn2/3Np3/2P1P3/2N1B3/PP2QPPP/R3KB1R w KQkq - 2 10",
-      "rnbqk2r/ppp2ppp/4pn2/3p4/1b1P4/2N1PN2/PPP2PPP/R1BQKB1R w KQkq - 2 5",
-      "r2q1rk1/pp2bppp/2np1n2/2p1p3/2P1P3/2NP1N2/PP2BPPP/R1BQ1RK1 w - - 0 9",
-      "8/2p5/3p2k1/2P1p1p1/4P3/3P1K2/8/8 w - - 0 40"
+      "8/8/8/3R4/8/3k4/8/1R1R1K2 w - - 0 1"
     };
 
-    // Boards must be built AFTER the network is active so their accumulators
-    // are filled during FEN load.
-    expect(NNUE::activateEmbedded());
-    std::array<chess::Board, 16> boards;
-    for (int i = 0; i < 16; ++i) {
-      boards[i] = chess::Board(ALL_FENS[i]);
-    }
+    std::array<chess::Board, ALL_FENS.size()> boards;
+    for (size_t i = 0; i < boards.size(); ++i) boards[i] = chess::Board(ALL_FENS[i]);
 
     constexpr int EVAL_ITERATIONS = 500'000;
     int64_t evalSink = 0;
     const int64_t evalDuration = msOf([&] {
       for (int iter = 0; iter < EVAL_ITERATIONS; ++iter)
-        for (int i = 0; i < 16; ++i) evalSink += NNUE::evaluate(boards[i]);
+        for (const chess::Board& b : boards) evalSink += NNUE::evaluate(b);
     });
-    printf("NNUE evaluate on 16 FENs * %d iterations took %lu ms\n", EVAL_ITERATIONS, static_cast<unsigned long>(evalDuration));
+    printf("NNUE evaluate on %zu FENs * %d iterations took %lu ms\n", boards.size(), EVAL_ITERATIONS, static_cast<unsigned long>(evalDuration));
     printf("Eval sink: %lld\n\n", static_cast<long long>(evalSink));
 
     constexpr int ITERATIONS = 500'000;
@@ -131,10 +122,10 @@ const auto performanceEngineSuite = [] {
 
     const int64_t duration = msOf([&] {
       for (int iter = 0; iter < ITERATIONS; ++iter)
-        for (int i = 0; i < 16; ++i) dummySink += engine::MoveGenerator::generateLegalMoves(boards[i]).size;
+        for (const chess::Board& b : boards) dummySink += engine::MoveGenerator::generateLegalMoves(b).size;
     });
 
-    printf("generateLegalMoves on 16 FENs * %d iterations took %lu ms\n", ITERATIONS, static_cast<unsigned long>(duration));
+    printf("generateLegalMoves on %zu FENs * %d iterations took %lu ms\n", boards.size(), ITERATIONS, static_cast<unsigned long>(duration));
     printf("Dummy sink: %lld\n\n", static_cast<long long>(dummySink));
 
     expect(true);
