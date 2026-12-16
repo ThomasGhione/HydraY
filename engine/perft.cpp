@@ -144,8 +144,7 @@ bool runPerftSuite(int maxDepth, bool verbose) {
         }
     }
 
-    std::cout << "\nperft suite " << (allPassed ? "PASSED" : "FAILED") << " - "
-              << totalNodes << " nodes in " << msSince(suiteStart) << " ms\n";
+    std::cout << std::format("\nperft suite {} - {} nodes in {} ms\n", allPassed ? "PASSED" : "FAILED", totalNodes, msSince(suiteStart));
     return allPassed;
 }
 

@@ -296,8 +296,8 @@ private:
         std::error_code ec;
         std::filesystem::resize_file(currentPath(), inShard_ * sizeof(BulletRecord), ec);
         if (ec) return fail("cannot cut the partial record off {}\n", currentPath());
-        std::cout << "[datagen] " << currentPath() << ": cut a partial record of "
-                  << bytes % sizeof(BulletRecord) << " bytes off the end\n";
+        std::cout << std::format("[datagen] {}: cut a partial record of {} bytes off the end\n", currentPath(),
+                                 bytes % sizeof(BulletRecord));
         return openFile(currentPath());
     }
 
@@ -982,11 +982,8 @@ int runDatagenDump(int argc, char* argv[]) {
     BulletRecord r;
     for (uint64_t i = 0; i < count
          && in.read(reinterpret_cast<char*>(&r), sizeof(r)); ++i) {
-        std::cout << i << ": " << recordToFen(r)
-                  << " | score " << r.score
-                  << " | result " << (static_cast<double>(r.result) / 2.0)
-                  << " | ksq " << static_cast<int>(r.ksq)
-                  << " oppKsq " << static_cast<int>(r.oppKsq) << "\n";
+        std::cout << std::format("{}: {} | score {} | result {:g} | ksq {} oppKsq {}\n", i, recordToFen(r), r.score,
+                                 static_cast<double>(r.result) / 2.0, r.ksq, r.oppKsq);
     }
     return 0;
 }
