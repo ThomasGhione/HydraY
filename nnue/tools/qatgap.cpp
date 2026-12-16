@@ -111,11 +111,6 @@ bool loadWeights(const char* path, FloatNet& net) {
     return true;
 }
 
-float screlu(float x) noexcept {
-    x = std::clamp(x, 0.0f, 1.0f);
-    return x * x;
-}
-
 } // namespace
 
 int main(int argc, char** argv) {

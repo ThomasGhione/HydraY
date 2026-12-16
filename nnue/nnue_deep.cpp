@@ -21,20 +21,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <type_traits>
+#include <fstream>
 #include <vector>
 
 namespace NNUE::Deep {
 
 namespace {
-
-// Floating-point SCReLU, as in bullet's graph: clamp to [0,1] and square.
-[[nodiscard]] inline float screlu(float x) noexcept {
-    const float y = std::clamp(x, 0.0f, 1.0f);
-    return y * y;
-}
 
 // Exact half-away-from-zero round to int32 (bit-identical to std::lround for
 // every finite float in int32 range, verified exhaustively over all 2.5B floats
@@ -43,21 +36,14 @@ namespace {
     return static_cast<int32_t>(x + std::copysign(0x1.fffffep-2f, x));
 }
 
-// The linear output layer, from l1's activations to centipawns.
-[[nodiscard]] inline int32_t outputLayer(const NetworkDeep& net, const float* a1, int outputBucket) noexcept {
+// l1's integer sums -> SCReLU -> the linear output layer, in centipawns.
+[[nodiscard]] inline int32_t outputLayer(const NetworkDeep& net, const int32_t* sums, int outputBucket) noexcept {
+    float a1[L1_SIZE];
+    for (int o = 0; o < L1_SIZE; ++o)
+        a1[o] = screlu(static_cast<float>(sums[o]) / static_cast<float>(QA * QB) + net.l1b[outputBucket][o]);
     float y = net.l2b[outputBucket];
     for (int o = 0; o < L1_SIZE; ++o) y += a1[o] * net.l2w[outputBucket][o];
     return fastLround(y * net.outputScale);
-}
-
-// CReLU + pairwise product: HIDDEN accumulators -> PAIRWISE_OUT values in [0, QA]. The
-// division by QA is integer and truncating, as in sanity_deep.rs.
-inline void pairwise(const int16_t* acc, int32_t* out) noexcept {
-    for (int j = 0; j < PAIRWISE_OUT; ++j) {
-        const int32_t a = std::clamp<int32_t>(acc[j], 0, QA);
-        const int32_t b = std::clamp<int32_t>(acc[j + PAIRWISE_OUT], 0, QA);
-        out[j] = a * b / QA;
-    }
 }
 
 } // namespace
@@ -69,17 +55,16 @@ int32_t forwardScalar(const NetworkDeep& net,
     pairwise(accStm, hl1);
     pairwise(accNtm, hl1 + PAIRWISE_OUT);
 
-    float a1[L1_SIZE];
+    int32_t sums[L1_SIZE];
     for (int o = 0; o < L1_SIZE; ++o) {
         const int8_t* row = net.l1w[outputBucket][o];
         int32_t sum = 0;
         for (int i = 0; i < HIDDEN; ++i) {
             sum += hl1[i] * static_cast<int32_t>(row[i]);
         }
-        a1[o] = screlu(static_cast<float>(sum) / static_cast<float>(QA * QB)
-                       + net.l1b[outputBucket][o]);
+        sums[o] = sum;
     }
-    return outputLayer(net, a1, outputBucket);
+    return outputLayer(net, sums, outputBucket);
 }
 
 // ---------------------------------------------------------------------------
@@ -115,10 +100,10 @@ inline __m256i loadAcc(const int16_t* acc, int j) noexcept {
 }
 
 // For every 8-bit mask, the positions of the set bits. Turns a movemask result
-// into the list of non-zero groups in one step. Uses uint8_t when all indices
-// plus the zero-padding slot (HIDDEN / 4) fit in a byte (e.g. HIDDEN == 768),
-// halving the LUT (2 KiB vs 4 KiB) and letting emit add bases as one 64-bit op.
-using NnzIdx = std::conditional_t<(HIDDEN / 4 <= 255), uint8_t, uint16_t>;
+// into the list of non-zero groups in one step. All indices plus the
+// zero-padding slot (HIDDEN / 4) fit in a byte, so emit adds bases as one 64-bit op.
+using NnzIdx = uint8_t;
+static_assert(HIDDEN / 4 <= 255, "group indices must fit in NnzIdx");
 struct NnzTable {
     NnzIdx idx[256][8];
     constexpr NnzTable() : idx{} {
@@ -217,11 +202,7 @@ int32_t forwardSse(const NetworkDeep& net, const int16_t* accStm, const int16_t*
     alignas(16) int32_t sums[L1_SIZE];
     for (int r = 0; r < L1_SIZE / 4; ++r)
         _mm_store_si128(reinterpret_cast<__m128i*>(sums + 4 * r), acc4[r]);
-    float a1[L1_SIZE];
-    for (int o = 0; o < L1_SIZE; ++o)
-        a1[o] = screlu(static_cast<float>(sums[o]) / static_cast<float>(QA * QB)
-                       + net.l1b[outputBucket][o]);
-    return outputLayer(net, a1, outputBucket);
+    return outputLayer(net, sums, outputBucket);
 }
 
 } // namespace
@@ -297,57 +278,31 @@ int32_t forwardSimd(const NetworkDeep& net,
             return _mm256_packus_epi16(half(a, b, true), half(a, b, false));
         };
 
-        if constexpr (sizeof(NnzIdx) == 1) {
-            constexpr uint64_t EIGHT = 0x0808080808080808ULL;
-            uint64_t baseStm = 0ULL;
-            uint64_t baseNtm = 0x0101010101010101ULL * static_cast<uint64_t>(PAIRWISE_OUT / 4);
-            const auto emit = [&](__m256i v, uint32_t* dst, uint64_t base) noexcept {
-                _mm256_store_si256(reinterpret_cast<__m256i*>(dst), v);
-                const unsigned mask =
-                    static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
-                        _mm256_cmpeq_epi32(v, zero)))) ^ 0xFFu;
-                // Each byte of NNZ.idx[mask] is <= 7 and base byte is <= HIDDEN/4 - 8 <= 247,
-                // so the 8 byte additions never carry across lanes.
-                uint64_t packed;
-                std::memcpy(&packed, NNZ.idx[mask], sizeof(packed));
-                packed += base;
-                std::memcpy(nnz + count, &packed, sizeof(packed));
-                count += __builtin_popcount(mask);
-            };
-            uint32_t* dstStm = h32;
-            uint32_t* dstNtm = h32 + PAIRWISE_OUT / 4;
-            for (int j = 0; j < PAIRWISE_OUT; j += 32) {
-                emit(block(accStm, j), dstStm, baseStm);
-                emit(block(accNtm, j), dstNtm, baseNtm);
-                dstStm += 8;
-                dstNtm += 8;
-                baseStm += EIGHT;
-                baseNtm += EIGHT;
-            }
-        } else {
-            const __m128i eight = _mm_set1_epi16(8);
-            const auto emit = [&](__m256i v, uint32_t* dst, __m128i base) noexcept {
-                _mm256_store_si256(reinterpret_cast<__m256i*>(dst), v);
-                const unsigned mask =
-                    static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
-                        _mm256_cmpeq_epi32(v, zero)))) ^ 0xFFu;
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(nnz + count),
-                    _mm_add_epi16(_mm_loadu_si128(
-                        reinterpret_cast<const __m128i*>(NNZ.idx[mask])), base));
-                count += __builtin_popcount(mask);
-            };
-            __m128i baseStm = _mm_setzero_si128();
-            __m128i baseNtm = _mm_set1_epi16(static_cast<int16_t>(PAIRWISE_OUT / 4));
-            uint32_t* dstStm = h32;
-            uint32_t* dstNtm = h32 + PAIRWISE_OUT / 4;
-            for (int j = 0; j < PAIRWISE_OUT; j += 32) {
-                emit(block(accStm, j), dstStm, baseStm);
-                emit(block(accNtm, j), dstNtm, baseNtm);
-                dstStm += 8;
-                dstNtm += 8;
-                baseStm = _mm_add_epi16(baseStm, eight);
-                baseNtm = _mm_add_epi16(baseNtm, eight);
-            }
+        constexpr uint64_t EIGHT = 0x0808080808080808ULL;
+        uint64_t baseStm = 0ULL;
+        uint64_t baseNtm = 0x0101010101010101ULL * static_cast<uint64_t>(PAIRWISE_OUT / 4);
+        const auto emit = [&](__m256i v, uint32_t* dst, uint64_t base) noexcept {
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst), v);
+            const unsigned mask =
+                static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
+                    _mm256_cmpeq_epi32(v, zero)))) ^ 0xFFu;
+            // Each byte of NNZ.idx[mask] is <= 7 and base byte is <= HIDDEN/4 - 8 <= 247,
+            // so the 8 byte additions never carry across lanes.
+            uint64_t packed;
+            std::memcpy(&packed, NNZ.idx[mask], sizeof(packed));
+            packed += base;
+            std::memcpy(nnz + count, &packed, sizeof(packed));
+            count += __builtin_popcount(mask);
+        };
+        uint32_t* dstStm = h32;
+        uint32_t* dstNtm = h32 + PAIRWISE_OUT / 4;
+        for (int j = 0; j < PAIRWISE_OUT; j += 32) {
+            emit(block(accStm, j), dstStm, baseStm);
+            emit(block(accNtm, j), dstNtm, baseNtm);
+            dstStm += 8;
+            dstNtm += 8;
+            baseStm += EIGHT;
+            baseNtm += EIGHT;
         }
     }
 
@@ -520,19 +475,12 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
 }
 
 bool loadFromFile(const char* path, NetworkDeep& net) noexcept {
-    std::FILE* f = std::fopen(path, "rb");
-    if (f == nullptr) return false;
-    if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return false; }
-    const long size = std::ftell(f);
-    std::rewind(f);
-    if (size < 0 || layoutForFileSize(static_cast<size_t>(size)).buckets == 0) {
-        std::fclose(f);
-        return false;
-    }
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    if (size < 0 || layoutForFileSize(static_cast<size_t>(size)).buckets == 0) return false;
     std::vector<unsigned char> blob(static_cast<size_t>(size));
-    const bool read = std::fread(blob.data(), 1, blob.size(), f) == blob.size();
-    std::fclose(f);
-    return read && loadFromMemory(blob.data(), blob.size(), net);
+    in.seekg(0);
+    return in.read(reinterpret_cast<char*>(blob.data()), size) && loadFromMemory(blob.data(), blob.size(), net);
 }
 
 } // namespace NNUE::Deep

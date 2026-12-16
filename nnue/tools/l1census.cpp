@@ -33,7 +33,6 @@
 
 #include "position.hpp"
 
-#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -73,11 +72,8 @@ int main(int argc, char** argv) {
         const NormPos pos = recordToNormPos(r);
         accumulatePos(*net, rawL0tPtr, pos, us, them);
         const int slot = pos.outBucket;
-        for (int j = 0; j < PAIRWISE_OUT; ++j) {
-            hl1[j] = std::clamp<int32_t>(us[j], 0, QA) * std::clamp<int32_t>(us[j + PAIRWISE_OUT], 0, QA) / QA;
-            hl1[j + PAIRWISE_OUT] =
-                std::clamp<int32_t>(them[j], 0, QA) * std::clamp<int32_t>(them[j + PAIRWISE_OUT], 0, QA) / QA;
-        }
+        pairwise(us, hl1);
+        pairwise(them, hl1 + PAIRWISE_OUT);
         const int fb = slot / share;
         ++seen[fb];
         for (int o = 0; o < L1_SIZE; ++o) {

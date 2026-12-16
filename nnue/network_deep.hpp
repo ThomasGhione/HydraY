@@ -58,6 +58,7 @@
 // not an oversight, it is what the oracle does. Making them uniform would
 // change the results.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -168,13 +169,46 @@ struct FileLayout {
             if (size == fileBytes(buckets, threats)) return {buckets, threats};
     return {};
 }
-// The nets of the 1024 and the 768 wide branch.
-static_assert(payloadBytes(OUTPUT_BUCKETS, false) == (HIDDEN == 1024 ? 6'557'760 : 4'918'848),
-              "layout changed: update sanity_deep.rs");
-static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, false) == (HIDDEN == 1024 ? 6'425'632 : 4'819'488),
-              "legacy layout changed");
-static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, true) == (HIDDEN == 1024 ? 71'504'928 : 53'628'960),
-              "threat layout changed: update sanity_deep.rs");
+static_assert(payloadBytes(OUTPUT_BUCKETS, false) == 4'918'848, "layout changed: update sanity_deep.rs");
+static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, false) == 4'819'488, "legacy layout changed");
+static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, true) == 53'628'960, "threat layout changed: update sanity_deep.rs");
+
+// Reference positions of nnue-selftest and deepcheck; keep in sync with
+// trainer/src/bin/sanity.rs. Entries 2 and 3 are a mirrored pair whose evals must
+// be equal; from entry 6 on they exercise other output buckets, then the king
+// placements (input buckets and the mirror fold).
+struct RefPosition { const char* label; const char* fen; };
+inline constexpr RefPosition REF_POSITIONS[] = {
+    {"startpos (w)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
+    {"startpos (b)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b - - 0 1"},
+    {"wN e4 extra (w)", "rnbqkbnr/pppppppp/8/8/4N3/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
+    {"bN e5 extra (b)", "rnbqkbnr/pppppppp/8/4n3/8/8/PPPPPPPP/RNBQKBNR b - - 0 1"},
+    {"stm up a queen (w)", "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
+    {"stm down a queen (w)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w - - 0 1"},
+    {"middlegame ~24 pieces (w)", "r1bq1rk1/pp3ppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 1"},
+    {"KRPvKR (w)", "8/8/4k3/8/2r5/2K5/4P3/3R4 w - - 0 1"},
+    {"KQvK (w)", "8/8/8/4k3/8/8/8/KQ6 w - - 0 1"},
+    {"both castled short (w)", "r4rk1/ppp2ppp/2n1bn2/2bpp3/4P3/2NP1N2/PPP1BPPP/R1BQ1RK1 w - - 0 1"},
+    {"white long castle vs e8 king (w)", "r3kb1r/ppp2ppp/2n1bn2/3qp3/8/2NP1N2/PPPBQPPP/2KR3R w kq - 0 1"},
+    {"kings on 2nd rank (w)", "8/1k3ppp/1p6/p1p5/P1P5/1P4P1/1K3P1P/8 w - - 0 1"},
+    {"active kings endgame (w)", "8/8/3k4/8/2p5/2P1K3/8/8 w - - 0 1"},
+};
+
+// Floating-point SCReLU, as in bullet's graph: clamp to [0,1] and square.
+[[nodiscard]] inline float screlu(float x) noexcept {
+    const float y = std::clamp(x, 0.0f, 1.0f);
+    return y * y;
+}
+
+// CReLU + pairwise product: HIDDEN accumulators -> PAIRWISE_OUT values in [0, QA]. The
+// division by QA is integer and truncating, as in sanity_deep.rs.
+inline void pairwise(const int16_t* acc, int32_t* out) noexcept {
+    for (int j = 0; j < PAIRWISE_OUT; ++j) {
+        const int32_t a = std::clamp<int32_t>(acc[j], 0, QA);
+        const int32_t b = std::clamp<int32_t>(acc[j + PAIRWISE_OUT], 0, QA);
+        out[j] = a * b / QA;
+    }
+}
 
 // Scalar forward, from the two perspectives' accumulators to the evaluation
 // in centipawns. The correctness reference for the vectorised version.

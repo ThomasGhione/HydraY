@@ -35,28 +35,6 @@
 using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
 
-namespace {
-
-struct Case { const char* label; const char* fen; };
-
-constexpr Case DEFAULT_CASES[] = {
-    {"startpos (w)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
-    {"startpos (b)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b - - 0 1"},
-    {"wN e4 extra (w)", "rnbqkbnr/pppppppp/8/8/4N3/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
-    {"bN e5 extra (b) [must equal previous]", "rnbqkbnr/pppppppp/8/4n3/8/8/PPPPPPPP/RNBQKBNR b - - 0 1"},
-    {"stm up a queen (w)", "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"},
-    {"stm down a queen (w)", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w - - 0 1"},
-    {"middlegame ~24 pieces (w)", "r1bq1rk1/pp3ppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 1"},
-    {"KRPvKR (w)", "8/8/4k3/8/2r5/2K5/4P3/3R4 w - - 0 1"},
-    {"KQvK (w)", "8/8/8/4k3/8/8/8/KQ6 w - - 0 1"},
-    {"both castled short (w)", "r4rk1/ppp2ppp/2n1bn2/2bpp3/4P3/2NP1N2/PPP1BPPP/R1BQ1RK1 w - - 0 1"},
-    {"white long castle vs e8 king (w)", "r3kb1r/ppp2ppp/2n1bn2/3qp3/8/2NP1N2/PPPBQPPP/2KR3R w kq - 0 1"},
-    {"kings on 2nd rank (w)", "8/1k3ppp/1p6/p1p5/P1P5/1P4P1/1K3P1P/8 w - - 0 1"},
-    {"active kings endgame (w)", "8/8/3k4/8/2p5/2P1K3/8/8 w - - 0 1"},
-};
-
-} // namespace
-
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: deepcheck <net.bin> [fen]...\n");
@@ -70,13 +48,13 @@ int main(int argc, char** argv) {
     std::printf("%s: layout OK (%d output buckets, %zu B payload)\n", argv[1],
                 net.fileBuckets, payloadBytes(net.fileBuckets, false));
 
-    std::vector<Case> cases;
+    std::vector<RefPosition> cases;
     std::vector<std::string> owned;
     if (argc > 2) {
         for (int i = 2; i < argc; ++i) owned.emplace_back(argv[i]);
         for (const auto& f : owned) cases.push_back({f.c_str(), f.c_str()});
     } else {
-        for (const auto& c : DEFAULT_CASES) cases.push_back(c);
+        cases.assign(std::begin(REF_POSITIONS), std::end(REF_POSITIONS));
     }
 
     alignas(64) int16_t us[HIDDEN], them[HIDDEN];

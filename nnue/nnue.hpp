@@ -24,6 +24,7 @@
 // load their own.
 
 #include <cstdint>
+#include <span>
 #include <string>
 
 namespace chess { class Board; }
@@ -35,8 +36,9 @@ namespace NNUE {
 [[nodiscard]] bool loadNetwork(const std::string& path);
 
 // Makes the network compiled into the binary active (nnue/net/hydray.nnue via
-// nnue/embedded.cpp); false if the blob fails validation.
+// nnue/embedded.cpp); false if the blob fails validation. embeddedNet: its bytes.
 [[nodiscard]] bool activateEmbedded() noexcept;
+[[nodiscard]] std::span<const unsigned char> embeddedNet() noexcept;
 
 // Factor that brings the active net to the reference eval unit (nnue.cpp).
 [[nodiscard]] double evalScale() noexcept;

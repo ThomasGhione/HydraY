@@ -177,27 +177,18 @@ inline std::vector<NormPos> loadPositions(const char* path, uint64_t limit, bool
     return positions;
 }
 
-inline void addI16Row(int16_t* __restrict dst, const int16_t* __restrict w) noexcept {
+// dst += w over HIDDEN lanes: i16 piece rows and i8 threat rows.
+template<typename W>
+inline void addRow(int16_t* __restrict dst, const W* __restrict w) noexcept {
 #if defined(__AVX2__)
     for (int i = 0; i < HIDDEN; i += 16) {
         const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(dst + i));
-        const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + i));
+        const __m256i b = sizeof(W) == 1 ? _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + i)))
+                                         : _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + i));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_add_epi16(a, b));
     }
 #else
     for (int i = 0; i < HIDDEN; ++i) dst[i] = static_cast<int16_t>(dst[i] + w[i]);
-#endif
-}
-
-inline void addI8Row(int16_t* __restrict dst, const int8_t* __restrict w) noexcept {
-#if defined(__AVX2__)
-    for (int i = 0; i < HIDDEN; i += 16) {
-        const __m256i a   = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(dst + i));
-        const __m256i b16 = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + i)));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_add_epi16(a, b16));
-    }
-#else
-    for (int i = 0; i < HIDDEN; ++i) dst[i] = static_cast<int16_t>(dst[i] + static_cast<int16_t>(w[i]));
 #endif
 }
 
@@ -210,7 +201,7 @@ inline void addThreatPerspective(const uint8_t* board, uint64_t occ, uint8_t sqV
         uint32_t feat = 0;
         const uint16_t base = rowPairs[board[to]];
         if (base != threats::INVALID_PAIR_BASE && threats::tryIndexBase(base + sqView, to, feat))
-            addI8Row(acc, rawL0t + static_cast<size_t>(feat) * HIDDEN);
+            addRow(acc, rawL0t + static_cast<size_t>(feat) * HIDDEN);
     }
 }
 
@@ -221,8 +212,8 @@ inline void accumulatePos(const NetworkDeep& net, const int8_t* rawL0t, const No
     std::memcpy(us, net.l0b, sizeof(net.l0b));
     std::memcpy(them, net.l0b, sizeof(net.l0b));
     forEachFeature(pos, [&](int u, int t) {
-        addI16Row(us, net.l0w[u]);
-        addI16Row(them, net.l0w[t]);
+        addRow(us, net.l0w[u]);
+        addRow(them, net.l0w[t]);
     });
     if (rawL0t == nullptr) return;
 

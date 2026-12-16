@@ -106,9 +106,11 @@ bool loadNetwork(const std::string& path) {
 
 double evalScale() noexcept { return scale; }
 
+std::span<const unsigned char> embeddedNet() noexcept { return {g_hydrayEmbeddedNetStart, g_hydrayEmbeddedNetEnd}; }
+
 bool activateEmbedded() noexcept {
-    const auto size = static_cast<size_t>(g_hydrayEmbeddedNetEnd - g_hydrayEmbeddedNetStart);
-    return activate([&](Deep::NetworkDeep& net) { return Deep::loadFromMemory(g_hydrayEmbeddedNetStart, size, net); });
+    const auto blob = embeddedNet();
+    return activate([&](Deep::NetworkDeep& net) { return Deep::loadFromMemory(blob.data(), blob.size(), net); });
 }
 
 int32_t evaluate(const chess::Board& b) noexcept {

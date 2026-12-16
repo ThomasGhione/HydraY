@@ -23,11 +23,6 @@
 //   /tmp/holdoutloss <net.bin> <data.bin> [--offset N] [--count N]
 //                    [--threads N] [--wdl F] [--scale F] [--selfcheck N]
 //
-// Both net formats are read, recognised by file size the way the engine's
-// activateEmbedded does. The single-layer one is dead in the engine but its
-// nets are the only ones whose training loss was ever written down, so it is
-// what validates this tool against bullet's own number.
-//
 // The point is to compare the SAME net on data it trained on against data it
 // never saw, which is the only way to tell "the dataset is too small" from
 // "the budget is spent". bullet's own TestDataset is a no-op in the pinned rev
@@ -63,59 +58,6 @@ using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
 
 namespace {
-
-// Single-layer quantised.bin: (768x4kb_hm -> HIDDEN)x2 -> 8, SCReLU (the nets that
-// exist are 1024 wide; the 768 wide branch keeps the format only). Same l0 as
-// the deep format, so the accumulator is shared; only the output layer differs.
-// Layout and arithmetic transcribed from sanity.rs, the oracle for this format.
-//
-// The bucket counts are spelled out rather than taken from network_deep.hpp: no
-// single-layer net will ever be trained again, so every file in this format has
-// four king buckets and eight output buckets. Following the live constants would
-// silently reinterpret these nets on a branch that changes them.
-constexpr int SHALLOW_INPUT_BUCKETS = 4;
-constexpr int SHALLOW_OUTPUT_BUCKETS = 8;
-static_assert(OUTPUT_BUCKETS % SHALLOW_OUTPUT_BUCKETS == 0);
-
-struct alignas(64) ShallowNet {
-    int16_t featureWeights[SHALLOW_INPUT_BUCKETS * INPUTS][HIDDEN];
-    int16_t featureBias[HIDDEN];
-    int16_t outputWeights[SHALLOW_OUTPUT_BUCKETS][2][HIDDEN];
-    int16_t outputBias[SHALLOW_OUTPUT_BUCKETS];
-};
-
-constexpr size_t SHALLOW_PAYLOAD_BYTES =
-    sizeof(int16_t) * (SHALLOW_INPUT_BUCKETS * INPUTS * HIDDEN + HIDDEN
-                       + SHALLOW_OUTPUT_BUCKETS * 2 * HIDDEN + SHALLOW_OUTPUT_BUCKETS);
-static_assert(HIDDEN != 1024 || SHALLOW_PAYLOAD_BYTES == 6'326'288);
-static_assert(HIDDEN != 768 || SHALLOW_PAYLOAD_BYTES == 4'744'720);
-
-int32_t shallowHalf(const int16_t* acc, const int16_t* w) noexcept {
-    int32_t s = 0;
-    for (int i = 0; i < HIDDEN; ++i) {
-        const int32_t t = std::clamp<int32_t>(acc[i], 0, QA);
-        s += t * t * static_cast<int32_t>(w[i]);
-    }
-    return s;
-}
-
-// Which forward to run. The accumulator only ever needs l0, which both formats
-// share byte for byte, so `l0` is a NetworkDeep in either case.
-struct Evaluator {
-    const NetworkDeep* l0 = nullptr;
-    const NetworkDeep* deep = nullptr;
-    const ShallowNet*  shallow = nullptr;
-
-    [[nodiscard]] int32_t eval(const int16_t* us, const int16_t* them, int bucket) const noexcept {
-        if (deep != nullptr) return forwardSimd(*deep, us, them, bucket);
-        const int sb = bucket / (OUTPUT_BUCKETS / SHALLOW_OUTPUT_BUCKETS);
-        int32_t out = shallowHalf(us, shallow->outputWeights[sb][0])
-                    + shallowHalf(them, shallow->outputWeights[sb][1]);
-        out /= QA;
-        out += shallow->outputBias[sb];
-        return out * SCALE / (QA * QB);
-    }
-};
 
 struct Totals {
     double   loss[OUTPUT_BUCKETS] = {};
@@ -155,7 +97,7 @@ struct Options {
 
 // One contiguous record range, read in blocks. A globally shuffled file makes
 // any contiguous range a uniform sample, which is why there is no --stride.
-void scanRange(const Evaluator& ev, const std::string& path, const Options& opt,
+void scanRange(const NetworkDeep& net, const std::string& path, const Options& opt,
                uint64_t first, uint64_t n, Totals& out) {
     constexpr size_t BLOCK = 1 << 15;
 
@@ -186,9 +128,9 @@ void scanRange(const Evaluator& ev, const std::string& path, const Options& opt,
         for (size_t i = 0; i < got; ++i) {
             const Record& r = buf[i];
             const NormPos pos = recordToNormPos(r);
-            accumulatePos(*ev.l0, nullptr, pos, accUs.data(), accThem.data());
+            accumulatePos(net, nullptr, pos, accUs.data(), accThem.data());
             const int bucket = pos.outBucket;
-            const int32_t cp = ev.eval(accUs.data(), accThem.data(), bucket);
+            const int32_t cp = forwardSimd(net, accUs.data(), accThem.data(), bucket);
 
             const double target = opt.blend * (static_cast<double>(r.result) / 2.0)
                                 + (1.0 - opt.blend) * sigmoid(r.score / opt.scale);
@@ -213,7 +155,7 @@ void scanRange(const Evaluator& ev, const std::string& path, const Options& opt,
 // Holds the record decoder against the FEN path already validated by deepcheck
 // and reorder, and the SIMD forward against the scalar one. A silent decoder
 // bug would move the loss by exactly the amount we are trying to measure.
-bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
+bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
     std::ifstream in(path, std::ios::binary);
     if (!in) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
 
@@ -224,16 +166,13 @@ bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
         if (in.gcount() != sizeof(r)) break;
 
         const NormPos pos = recordToNormPos(r);
-        accumulatePos(*ev.l0, nullptr, pos, accUs.data(), accThem.data());
+        accumulatePos(net, nullptr, pos, accUs.data(), accThem.data());
         const int bucket = pos.outBucket;
-        const int32_t simd = ev.eval(accUs.data(), accThem.data(), bucket);
-        if (ev.deep != nullptr) {
-            const int32_t scal = forwardScalar(*ev.deep, accUs.data(), accThem.data(), bucket);
-            if (simd != scal) {
-                std::fprintf(stderr, "record %llu: simd %d != scalar %d\n",
-                             static_cast<unsigned long long>(i), simd, scal);
-                return false;
-            }
+        const int32_t simd = forwardSimd(net, accUs.data(), accThem.data(), bucket);
+        const int32_t scal = forwardScalar(net, accUs.data(), accThem.data(), bucket);
+        if (simd != scal) {
+            std::fprintf(stderr, "record %llu: simd %d != scalar %d\n", static_cast<unsigned long long>(i), simd, scal);
+            return false;
         }
 
         const std::string fen = NNUE::recordToFen(r);
@@ -243,7 +182,7 @@ bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
                          static_cast<unsigned long long>(i), fen.c_str());
             return false;
         }
-        accumulatePos(*ev.l0, nullptr, fenPos, fenUs.data(), fenThem.data());
+        accumulatePos(net, nullptr, fenPos, fenUs.data(), fenThem.data());
         if (fenPos.outBucket != bucket || fenUs != accUs || fenThem != accThem) {
             std::fprintf(stderr, "record %llu: record decoder disagrees with the FEN path\n%s\n",
                          static_cast<unsigned long long>(i), fen.c_str());
@@ -254,9 +193,7 @@ bool selfcheck(const Evaluator& ev, const std::string& path, uint64_t n) {
                         fen.c_str(), r.score, r.result, bucket, simd);
         }
     }
-    std::printf("selfcheck: %llu records, decoder == FEN path%s\n\n",
-                static_cast<unsigned long long>(n),
-                ev.deep != nullptr ? ", simd == scalar" : "");
+    std::printf("selfcheck: %llu records, decoder == FEN path, simd == scalar\n\n", static_cast<unsigned long long>(n));
     return true;
 }
 
@@ -293,52 +230,22 @@ int main(int argc, char** argv) {
 
     // Format by file size, exactly as the engine's activateEmbedded does.
     static NetworkDeep net;
-    static ShallowNet shallow;
-    Evaluator ev;
     {
         std::ifstream nf(netPath, std::ios::binary | std::ios::ate);
         if (!nf) { std::fprintf(stderr, "cannot open net: %s\n", netPath.c_str()); return 1; }
         const auto netBytes = static_cast<size_t>(nf.tellg());
-
-        // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
-        // net, consecutive rows share a head but still split the piece counts.
-        if (layoutForFileSize(netBytes).buckets != 0) {
-            if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
-                std::fprintf(stderr, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
-                return 1;
-            }
-            ev.l0 = &net;
-            ev.deep = &net;
-            std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
-        } else if (netBytes >= SHALLOW_PAYLOAD_BYTES && netBytes < SHALLOW_PAYLOAD_BYTES + 64) {
-            // The king-bucket map is compiled in, so a build whose map has a
-            // different number of buckets cannot read these nets at all: it
-            // would index rows the file does not contain.
-            if constexpr (INPUT_BUCKETS != SHALLOW_INPUT_BUCKETS) {
-                std::fprintf(stderr,
-                    "%s is a %d-bucket single-layer net, this build has %d king buckets\n",
-                    netPath.c_str(), SHALLOW_INPUT_BUCKETS, INPUT_BUCKETS);
-                return 1;
-            }
-            nf.seekg(0);
-            if (!nf.read(reinterpret_cast<char*>(&shallow),
-                         static_cast<std::streamsize>(SHALLOW_PAYLOAD_BYTES))) {
-                std::fprintf(stderr, "short read on %s\n", netPath.c_str());
-                return 1;
-            }
-            // l0w/l0b are identical in the two layouts, so the accumulator can
-            // read them out of a NetworkDeep holding just that prefix.
-            std::memcpy(net.l0w, shallow.featureWeights, sizeof(shallow.featureWeights));
-            std::memcpy(net.l0b, shallow.featureBias, sizeof(shallow.featureBias));
-            ev.l0 = &net;
-            ev.shallow = &shallow;
-            std::printf("format:  single layer (1024 -> 1)\n");
-        } else {
-            std::fprintf(stderr, "%s: %zu bytes is no known format (%zu or %zu deep, %zu single)\n",
-                         netPath.c_str(), netBytes, fileBytes(OUTPUT_BUCKETS, false),
-                         fileBytes(LEGACY_OUTPUT_BUCKETS, false), SHALLOW_PAYLOAD_BYTES);
+        if (layoutForFileSize(netBytes).buckets == 0) {
+            std::fprintf(stderr, "%s: %zu bytes is no known format (%zu or %zu)\n", netPath.c_str(), netBytes,
+                         fileBytes(OUTPUT_BUCKETS, false), fileBytes(LEGACY_OUTPUT_BUCKETS, false));
             return 1;
         }
+        // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
+        // net, consecutive rows share a head but still split the piece counts.
+        if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
+            std::fprintf(stderr, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
+            return 1;
+        }
+        std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
     }
 
     std::ifstream probe(dataPath, std::ios::binary | std::ios::ate);
@@ -370,7 +277,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(opt.offset));
     std::printf("target:  wdl %.2f, scale %.0f\n\n", opt.blend, opt.scale);
 
-    if (opt.selfcheck > 0 && !selfcheck(ev, dataPath, opt.selfcheck)) return 1;
+    if (opt.selfcheck > 0 && !selfcheck(net, dataPath, opt.selfcheck)) return 1;
 
     // Dumping must keep file order, so it runs on one thread.
     int threads = !opt.dumpEvals.empty() ? 1
@@ -386,7 +293,7 @@ int main(int argc, char** argv) {
         const uint64_t first = opt.offset + chunk * static_cast<uint64_t>(t);
         const uint64_t len = (t == threads - 1) ? n - chunk * static_cast<uint64_t>(t) : chunk;
         pool.emplace_back([&, t, first, len] {
-            scanRange(ev, dataPath, opt, first, len, partial[static_cast<size_t>(t)]);
+            scanRange(net, dataPath, opt, first, len, partial[static_cast<size_t>(t)]);
         });
     }
     for (auto& th : pool) th.join();

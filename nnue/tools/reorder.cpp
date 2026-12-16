@@ -91,16 +91,16 @@ using Bits = std::vector<uint64_t>;
     words = (total + 63) / 64;
     std::vector<Bits> zero(PAIRWISE_OUT, Bits(words, 0));
     alignas(64) int16_t us[HIDDEN], them[HIDDEN];
-    const auto pwZero = [](int a, int b) noexcept {
-        return (std::clamp(a, 0, QA) * std::clamp(b, 0, QA) / QA) == 0;
-    };
+    int32_t pu[PAIRWISE_OUT], pt[PAIRWISE_OUT];
     for (size_t p = 0; p < positions.size(); ++p) {
         accumulatePos(net, rawL0t, positions[p], us, them);
+        pairwise(us, pu);
+        pairwise(them, pt);
         const size_t s0 = p * 2;
         const size_t s1 = p * 2 + 1;
         for (int j = 0; j < PAIRWISE_OUT; ++j) {
-            if (pwZero(us[j],   us[j + PAIRWISE_OUT]))   zero[j][s0 / 64] |= 1ULL << (s0 % 64);
-            if (pwZero(them[j], them[j + PAIRWISE_OUT])) zero[j][s1 / 64] |= 1ULL << (s1 % 64);
+            if (pu[j] == 0) zero[j][s0 / 64] |= 1ULL << (s0 % 64);
+            if (pt[j] == 0) zero[j][s1 / 64] |= 1ULL << (s1 % 64);
         }
     }
     return zero;
@@ -217,33 +217,23 @@ int main(int argc, char** argv) {
     std::memcpy(out->l1b, net->l1b, sizeof(out->l1b));
     std::memcpy(out->l2w, net->l2w, sizeof(out->l2w));
     std::memcpy(out->l2b, net->l2b, sizeof(out->l2b));
-    for (int q = 0; q < PAIRWISE_OUT; ++q) {
-        const int src = perm[q];
-        for (int f = 0; f < INPUT_BUCKETS * INPUTS; ++f) {
-            out->l0w[f][q]                = net->l0w[f][src];
-            out->l0w[f][q + PAIRWISE_OUT] = net->l0w[f][src + PAIRWISE_OUT];
+    // Neuron q and its partner q + PAIRWISE_OUT of dst take the pair perm[q] of src.
+    const auto permute = [&](auto* dst, const auto* src) {
+        for (int q = 0; q < PAIRWISE_OUT; ++q) {
+            dst[q] = src[perm[q]];
+            dst[q + PAIRWISE_OUT] = src[perm[q] + PAIRWISE_OUT];
         }
-        out->l0b[q]                = net->l0b[src];
-        out->l0b[q + PAIRWISE_OUT] = net->l0b[src + PAIRWISE_OUT];
-        for (int b = 0; b < OUTPUT_BUCKETS; ++b)
-            for (int o = 0; o < L1_SIZE; ++o) {
-                out->l1w[b][o][q]                = net->l1w[b][o][src];
-                out->l1w[b][o][q + PAIRWISE_OUT] = net->l1w[b][o][src + PAIRWISE_OUT];
-            }
-    }
+    };
+    for (int f = 0; f < INPUT_BUCKETS * INPUTS; ++f) permute(out->l0w[f], net->l0w[f]);
+    permute(out->l0b, net->l0b);
+    for (int b = 0; b < OUTPUT_BUCKETS; ++b)
+        for (int o = 0; o < L1_SIZE; ++o) permute(out->l1w[b][o], net->l1w[b][o]);
 
     std::vector<int8_t> outL0t;
     if (net->fileThreats) {
         outL0t.resize(THREAT_BYTES);
-        for (int tf = 0; tf < NNUE::THREAT_FEATURES; ++tf) {
-            const int8_t* srcRow = rawL0t.data() + static_cast<size_t>(tf) * HIDDEN;
-            int8_t*       dstRow = outL0t.data() + static_cast<size_t>(tf) * HIDDEN;
-            for (int q = 0; q < PAIRWISE_OUT; ++q) {
-                const int src = perm[q];
-                dstRow[q]                = srcRow[src];
-                dstRow[q + PAIRWISE_OUT] = srcRow[src + PAIRWISE_OUT];
-            }
-        }
+        for (size_t tf = 0; tf < NNUE::THREAT_FEATURES; ++tf)
+            permute(outL0t.data() + tf * HIDDEN, rawL0t.data() + tf * HIDDEN);
     }
 
     // --- write, in the layout of the source file ---
@@ -289,10 +279,8 @@ int main(int argc, char** argv) {
         }
         // The accumulators are permuted like the neurons, or the same net would
         // be compared on different inputs.
-        for (int q = 0; q < PAIRWISE_OUT; ++q) {
-            pa[q] = a[perm[q]]; pa[q + PAIRWISE_OUT] = a[perm[q] + PAIRWISE_OUT];
-            pb[q] = b[perm[q]]; pb[q + PAIRWISE_OUT] = b[perm[q] + PAIRWISE_OUT];
-        }
+        permute(pa.data(), a.data());
+        permute(pb.data(), b.data());
         for (int bk = 0; bk < OUTPUT_BUCKETS; ++bk, ++checksSimd)
             if (forwardSimd(*net, a.data(), b.data(), bk)
                 != forwardSimd(*back, pa.data(), pb.data(), bk)) ++badSimd;
