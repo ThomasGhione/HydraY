@@ -215,21 +215,19 @@ int main(int argc, char** argv) {
 
     // Format by file size, exactly as the engine's activateEmbedded does.
     static NetworkDeep net;
-    {
-        std::ifstream nf(netPath, std::ios::binary | std::ios::ate);
-        if (!nf) return fail(1, "cannot open net: %s\n", netPath.c_str());
-        const auto netBytes = static_cast<size_t>(nf.tellg());
-        if (layoutForFileSize(netBytes).buckets == 0) {
-            return fail(1, "%s: %zu bytes is no known format (%zu or %zu)\n", netPath.c_str(), netBytes,
-                        fileBytes(OUTPUT_BUCKETS, false), fileBytes(LEGACY_OUTPUT_BUCKETS, false));
-        }
-        // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
-        // net, consecutive rows share a head but still split the piece counts.
-        if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
-            return fail(1, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
-        }
-        std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
+    std::ifstream nf(netPath, std::ios::binary | std::ios::ate);
+    if (!nf) return fail(1, "cannot open net: %s\n", netPath.c_str());
+    const auto netBytes = static_cast<size_t>(nf.tellg());
+    if (layoutForFileSize(netBytes).buckets == 0) {
+        return fail(1, "%s: %zu bytes is no known format (%zu or %zu)\n", netPath.c_str(), netBytes,
+                    fileBytes(OUTPUT_BUCKETS, false), fileBytes(LEGACY_OUTPUT_BUCKETS, false));
     }
+    // The per-bucket table always has OUTPUT_BUCKETS rows: with a legacy
+    // net, consecutive rows share a head but still split the piece counts.
+    if (!loadFromFile(netPath.c_str(), net) || net.fileThreats) {
+        return fail(1, "cannot load deep net (threat inputs are not supported here): %s\n", netPath.c_str());
+    }
+    std::printf("format:  deep (%d -> 16 -> 1, %d output buckets)\n", HIDDEN, net.fileBuckets);
 
     std::ifstream probe(dataPath, std::ios::binary | std::ios::ate);
     if (!probe) return fail(1, "cannot open data: %s\n", dataPath.c_str());

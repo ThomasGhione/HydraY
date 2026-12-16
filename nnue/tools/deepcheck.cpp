@@ -29,7 +29,6 @@
 #include "position.hpp"
 
 #include <cstdio>
-#include <string>
 #include <vector>
 
 using namespace NNUE::Deep;
@@ -45,13 +44,8 @@ int main(int argc, char** argv) {
                 net.fileBuckets, payloadBytes(net.fileBuckets, false));
 
     std::vector<RefPosition> cases;
-    std::vector<std::string> owned;
-    if (argc > 2) {
-        for (int i = 2; i < argc; ++i) owned.emplace_back(argv[i]);
-        for (const auto& f : owned) cases.push_back({f.c_str(), f.c_str()});
-    } else {
-        cases.assign(std::begin(REF_POSITIONS), std::end(REF_POSITIONS));
-    }
+    for (int i = 2; i < argc; ++i) cases.push_back({argv[i], argv[i]});
+    if (cases.empty()) cases.assign(std::begin(REF_POSITIONS), std::end(REF_POSITIONS));
 
     alignas(64) int16_t us[HIDDEN], them[HIDDEN];
     NormPos pos;
