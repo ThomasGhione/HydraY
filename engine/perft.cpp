@@ -23,6 +23,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <format>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -80,10 +81,12 @@ int64_t msSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
-int usage() {
-    std::cerr << "usage: ./chess perft <depth> [fen]\n"
-                 "       ./chess perft divide <depth> [fen]\n"
-                 "       ./chess perft suite [maxdepth]   (default 4)\n";
+constexpr const char* USAGE = "usage: ./chess perft <depth> [fen]\n"
+                              "       ./chess perft divide <depth> [fen]\n"
+                              "       ./chess perft suite [maxdepth]   (default 4)\n";
+
+int fail(std::string_view message) {
+    std::cerr << message;
     return 1;
 }
 
@@ -135,14 +138,9 @@ bool runPerftSuite(int maxDepth, bool verbose) {
 
             const bool ok = (got == expected);
             allPassed &= ok;
-            if (!ok) {
-                std::cout << "  FAIL " << tc.name << " depth " << depth << ": " << got
-                          << " (expected " << expected << ")\n"
-                          << "       " << tc.fen << '\n';
-            } else if (verbose) {
-                std::cout << "  ok   depth " << depth << ": " << got
-                          << "  [" << elapsedMs << " ms]\n";
-            }
+            if (!ok) std::cout << std::format("  FAIL {} depth {}: {} (expected {})\n       {}\n",
+                                              tc.name, depth, got, expected, tc.fen);
+            else if (verbose) std::cout << std::format("  ok   depth {}: {}  [{} ms]\n", depth, got, elapsedMs);
         }
     }
 
@@ -153,38 +151,31 @@ bool runPerftSuite(int maxDepth, bool verbose) {
 
 int runPerftCommand(int argc, char* argv[]) {
     // argv is [0]=./chess [1]=perft [2]=<depth>|divide|suite ...
-    if (argc < 3) return usage();
+    if (argc < 3) return fail(USAGE);
     const std::string_view sub = argv[2];
     if (sub == "suite") {
         const int maxDepth = (argc >= 4) ? std::atoi(argv[3]) : 4;
-        return maxDepth < 1 ? usage() : runPerftSuite(maxDepth) ? 0 : 1;
+        return maxDepth < 1 ? fail(USAGE) : runPerftSuite(maxDepth) ? 0 : 1;
     }
     const bool divide = (sub == "divide");
     const int depthIndex = divide ? 3 : 2;
-    if (argc <= depthIndex) return usage();
+    if (argc <= depthIndex) return fail(USAGE);
 
     const int depth = std::atoi(argv[depthIndex]);
-    if (depth < 0 || depth > 15) {
-        std::cerr << "perft: depth must be in [0, 15]\n";
-        return 1;
-    }
+    if (depth < 0 || depth > 15) return fail("perft: depth must be in [0, 15]\n");
 
     const std::string fen = joinArgs(argc, argv, depthIndex + 1);
     chess::Board b = fen.empty() ? chess::Board{} : chess::Board(fen);
     // fenToBoard falls back to an empty board on malformed input.
-    if (!b.hasOneKingEach()) {
-        std::cerr << "perft: could not parse FEN \"" << fen << "\"\n";
-        return 1;
-    }
+    if (!b.hasOneKingEach()) return fail("perft: could not parse FEN \"" + fen + "\"\n");
 
     const auto start = std::chrono::steady_clock::now();
     const uint64_t nodes = perft(b, depth, divide);
     const int64_t elapsedMs = msSince(start);
 
     if (!divide) std::cout << "nodes: " << nodes << '\n';
-    std::cout << "time: " << elapsedMs << " ms";
-    if (elapsedMs > 0) std::cout << "  (" << (nodes / static_cast<uint64_t>(elapsedMs)) << " knps)";
-    std::cout << '\n';
+    std::cout << std::format("time: {} ms{}\n", elapsedMs,
+                             elapsedMs > 0 ? std::format("  ({} knps)", nodes / static_cast<uint64_t>(elapsedMs)) : "");
     return 0;
 }
 

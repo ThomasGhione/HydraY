@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <format>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -273,21 +274,15 @@ void emitUciInfoLine(int depth, int32_t score, const SearchRuntime& runtime,
         ? static_cast<int64_t>(static_cast<long double>(nodes) * 1000.0L / static_cast<long double>(timeMs))
         : 0;
 
-    std::string line = "info depth " + std::to_string(depth) + " score ";
-    if (std::abs(score) >= MATE_BOUND) {
-        const int32_t mateMoves = (MATE_VALUE - std::abs(score) + 1) / 2;
-        line += "mate " + std::to_string(score > 0 ? mateMoves : -mateMoves);
-    } else {
-        line += "cp " + std::to_string(score);
-    }
-    line += " nodes " + std::to_string(nodes) + " nps " + std::to_string(nps)
-          + " time " + std::to_string(timeMs);
-
+    const int32_t mateMoves = (MATE_VALUE - std::abs(score) + 1) / 2;
     Board::MoveState state;
     rootBoard.doMove(firstMove, state);
     const std::string rest = buildPvFromTT(rootBoard, *runtime.transpositionTable, 15);
     rootBoard.undoMove(firstMove, state);
-    uci::emit(line + " pv " + firstMove.toUCIString() + (rest.empty() ? "" : " " + rest) + '\n');
+    uci::emit(std::format("info depth {} score {} {} nodes {} nps {} time {} pv {}{}{}\n", depth,
+                          std::abs(score) >= MATE_BOUND ? "mate" : "cp",
+                          std::abs(score) >= MATE_BOUND ? (score > 0 ? mateMoves : -mateMoves) : score,
+                          nodes, nps, timeMs, firstMove.toUCIString(), rest.empty() ? "" : " ", rest));
 }
 
 } // namespace
@@ -1108,20 +1103,19 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
             return y ? std::to_string(static_cast<double>(x) / static_cast<double>(y)).substr(0, 5) : std::string("-");
         };
         const uint64_t all = st.mainNodes + st.qNodes;
-        uci::emit("info string stats nodes main " + std::to_string(st.mainNodes) + " q " + std::to_string(st.qNodes)
-                  + " qshare " + pct(st.qNodes, all) + "%\n"
-                  + "info string stats tt probes " + std::to_string(st.ttProbes) + " hit " + pct(st.ttHits, st.ttProbes)
-                  + "% cut " + pct(st.ttCuts, st.ttProbes) + "%\n"
-                  + "info string stats cut nodes " + std::to_string(st.cutNodes) + " nocut " + std::to_string(st.noCutNodes)
-                  + " firstmove " + pct(st.cutFirst, st.cutNodes) + "% avgindex " + avg(st.cutIndexSum, st.cutNodes) + "\n"
-                  + "info string stats lmr searches " + std::to_string(st.lmrSearches) + " avgred "
-                  + avg(st.lmrReductionSum, st.lmrSearches) + " research " + pct(st.lmrResearches, st.lmrSearches) + "%\n"
-                  + "info string stats pruned lmp " + std::to_string(st.prunedLmp) + " fut " + std::to_string(st.prunedFutility)
-                  + " hist " + std::to_string(st.prunedHistory) + " see " + std::to_string(st.prunedSee) + "\n"
-                  + "info string stats early nmp " + std::to_string(st.nmpCuts) + "/" + std::to_string(st.nmpTries) + " ("
-                  + pct(st.nmpCuts, st.nmpTries) + "%) rfp " + std::to_string(st.rfpCuts) + " probcut "
-                  + std::to_string(st.probcutCuts) + " of main " + pct(st.nmpCuts + st.rfpCuts + st.probcutCuts, st.mainNodes)
-                  + "%\n");
+        uci::emit(std::format("info string stats nodes main {} q {} qshare {}%\n"
+                              "info string stats tt probes {} hit {}% cut {}%\n"
+                              "info string stats cut nodes {} nocut {} firstmove {}% avgindex {}\n"
+                              "info string stats lmr searches {} avgred {} research {}%\n"
+                              "info string stats pruned lmp {} fut {} hist {} see {}\n"
+                              "info string stats early nmp {}/{} ({}%) rfp {} probcut {} of main {}%\n",
+                              st.mainNodes, st.qNodes, pct(st.qNodes, all),
+                              st.ttProbes, pct(st.ttHits, st.ttProbes), pct(st.ttCuts, st.ttProbes),
+                              st.cutNodes, st.noCutNodes, pct(st.cutFirst, st.cutNodes), avg(st.cutIndexSum, st.cutNodes),
+                              st.lmrSearches, avg(st.lmrReductionSum, st.lmrSearches), pct(st.lmrResearches, st.lmrSearches),
+                              st.prunedLmp, st.prunedFutility, st.prunedHistory, st.prunedSee,
+                              st.nmpCuts, st.nmpTries, pct(st.nmpCuts, st.nmpTries), st.rfpCuts, st.probcutCuts,
+                              pct(st.nmpCuts + st.rfpCuts + st.probcutCuts, st.mainNodes)));
     }
     return result;
 }

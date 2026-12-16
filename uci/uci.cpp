@@ -27,6 +27,7 @@
 
 #include <omp.h>
 
+#include <format>
 #include <iostream>
 
 namespace {
@@ -47,12 +48,8 @@ namespace {
         std::string display;
         bool upperNext = true;
         for (const char c : key) {
-            if (c == '_') {
-                upperNext = true;
-                continue;
-            }
-            display += upperNext ? ascii::toUpper(c) : ascii::toLower(c);
-            upperNext = false;
+            if (c != '_') display += upperNext ? ascii::toUpper(c) : ascii::toLower(c);
+            upperNext = c == '_';
         }
         return display;
     }
@@ -132,10 +129,8 @@ namespace uci {
             + " min 0 max " + std::to_string(engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS) + "\n"
             "option name Ponder type check default false\n";
         for (const auto& option : engine::spinOptions()) {
-            out += "option name " + optionDisplayName(option.name)
-                 + " type spin default " + std::to_string(*option.value)
-                 + " min " + std::to_string(option.min)
-                 + " max " + std::to_string(option.max) + "\n";
+            out += std::format("option name {} type spin default {} min {} max {}\n",
+                               optionDisplayName(option.name), *option.value, option.min, option.max);
         }
         emit(out + "uciok\n");
     }
@@ -158,8 +153,7 @@ namespace uci {
             if (key != normalizedOptionName(option.name)) continue;
             if (!isInt) return invalid(name);
             if (v < option.min || v > option.max) {
-                return emit("info string value out of range for " + name + " ("
-                            + std::to_string(option.min) + ".." + std::to_string(option.max) + ")\n");
+                return emit(std::format("info string value out of range for {} ({}..{})\n", name, option.min, option.max));
             }
             *option.value = v;
             engine::rebuildSearchDerivedTables();
