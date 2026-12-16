@@ -53,9 +53,8 @@ struct Move {
         const size_t type = PIECE_LETTERS.find(ascii::toLower(c));
         return (type >= 2 && type <= 5) ? static_cast<uint8_t>(type) : 0;
     }
-    constexpr char promotionChar() const noexcept { return PIECE_LETTERS[promotionType & 7]; }
 
-    std::string toUCIString() const noexcept { return squareToString(from) + squareToString(to) + (promotionType ? std::string(1, promotionChar()) : std::string{}); }
+    std::string toUCIString() const noexcept { return squareToString(from) + squareToString(to) + (promotionType ? std::string(1, PIECE_LETTERS[promotionType & 7]) : std::string{}); }
 };
 
 class Board {

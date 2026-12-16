@@ -67,16 +67,6 @@ constexpr std::array<PerftCase, 7> STANDARD_CASES = {{
      {46, 2079, 89890, 3894594, 164075551, 0}},
 }};
 
-// A FEN on the command line arrives pre-split on spaces; glue it back together.
-std::string joinArgs(int argc, char* argv[], int first) {
-    std::string joined;
-    for (int i = first; i < argc; ++i) {
-        if (!joined.empty()) joined += ' ';
-        joined += argv[i];
-    }
-    return joined;
-}
-
 int64_t msSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
@@ -163,7 +153,9 @@ int runPerftCommand(int argc, char* argv[]) {
     const int depth = std::atoi(argv[depthIndex]);
     if (depth < 0 || depth > 15) return fail("perft: depth must be in [0, 15]\n");
 
-    const std::string fen = joinArgs(argc, argv, depthIndex + 1);
+    // A FEN on the command line arrives pre-split on spaces; glue it back together.
+    std::string fen;
+    for (int i = depthIndex + 1; i < argc; ++i) fen += (fen.empty() ? "" : " ") + std::string(argv[i]);
     chess::Board b = fen.empty() ? chess::Board{} : chess::Board(fen);
     // fenToBoard falls back to an empty board on malformed input.
     if (!b.hasOneKingEach()) return fail("perft: could not parse FEN \"" + fen + "\"\n");

@@ -19,25 +19,14 @@
 
 #pragma once
 
-#include <algorithm>
-#include <string_view>
-
 namespace ascii {
 
 [[nodiscard]] constexpr char toLower(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
-[[nodiscard]] constexpr char toUpper(char c) noexcept {
-    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-}
-
 [[nodiscard]] constexpr bool isDigit(char c) noexcept {
     return c >= '0' && c <= '9';
-}
-
-[[nodiscard]] constexpr bool iequals(std::string_view lhs, std::string_view rhs) noexcept {
-    return std::ranges::equal(lhs, rhs, {}, toLower, toLower);
 }
 
 } // namespace ascii

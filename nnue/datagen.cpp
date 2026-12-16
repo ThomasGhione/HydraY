@@ -282,8 +282,7 @@ private:
     bool openFile(const std::string& path) {
         out_.clear();
         out_.open(path, std::ios::binary | std::ios::app);
-        if (!out_) std::cerr << "datagen: cannot open " << path << " for append.\n";
-        return static_cast<bool>(out_);
+        return out_ || fail("cannot open {} for append.\n", path);
     }
 
     // A crash or a full disk mid-write can leave a partial record at the end:
@@ -647,13 +646,6 @@ struct MetaCounters {
     uint64_t tbAdjudications = 0;
 };
 
-MetaCounters loadMeta(const std::string& metaPath) {
-    MetaCounters m;
-    std::ifstream in(metaPath);
-    if (in) in >> m.games >> m.tbAdjudications;
-    return m;
-}
-
 // Writes the lifetime totals (resumed + this run) and returns them.
 MetaCounters saveMeta(const std::string& metaPath, const MetaCounters& resumed) {
     const MetaCounters m{resumed.games + g_totalGames.load(std::memory_order_relaxed),
@@ -847,7 +839,8 @@ int runDatagen(int argc, char* argv[]) {
 
     const uint64_t resumedPositions = countExistingPositions(opts.outPrefix);
     const std::string metaPath = opts.outPrefix + ".meta";
-    const MetaCounters resumedMeta = loadMeta(metaPath);
+    MetaCounters resumedMeta;   // zeros without the file
+    std::ifstream(metaPath) >> resumedMeta.games >> resumedMeta.tbAdjudications;
     if (!lockPrefix(opts.outPrefix)) return 1;
     g_dataDir = parent.empty() ? "." : parent.string();
     g_minFreeBytes = opts.minFreeGb << 30;

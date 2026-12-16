@@ -17,6 +17,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <algorithm>
 #include <iostream>
 #include <string_view>
 
@@ -50,7 +51,7 @@ int main(int argc, char *argv[]) {
     if (mode == "bench") return engine::runBenchCommand(argc, argv);
 
     while (mode.starts_with('-')) mode.remove_prefix(1);
-    if (!ascii::iequals(mode, "uci")) {
+    if (!std::ranges::equal(mode, std::string_view("uci"), {}, ascii::toLower)) {
         std::cerr << "usage: chess [uci | bench | perft | datagen | datagen-dump | nnue-selftest] ...\n";
         return 1;
     }

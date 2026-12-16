@@ -43,12 +43,12 @@ namespace {
         return normalized;
     }
 
-    // RFP_MARGIN_PER_DEPTH -> RfpMarginPerDepth
+    // RFP_MARGIN_PER_DEPTH -> RfpMarginPerDepth (every spin name is upper case)
     std::string optionDisplayName(std::string_view key) {
         std::string display;
         bool upperNext = true;
         for (const char c : key) {
-            if (c != '_') display += upperNext ? ascii::toUpper(c) : ascii::toLower(c);
+            if (c != '_') display += upperNext ? c : ascii::toLower(c);
             upperNext = c == '_';
         }
         return display;
@@ -64,9 +64,8 @@ namespace {
         if (!playIfLegal(board, bestMove)) return {};
 
         const chess::Move ponderMove = engine.tt.probeDecodedMove(board.getHash());
-        if (!chess::isValidSquare(ponderMove.from)) return {};
-
-        return playIfLegal(board, ponderMove) ? " ponder " + ponderMove.toUCIString() : std::string{};
+        return chess::isValidSquare(ponderMove.from) && playIfLegal(board, ponderMove)
+            ? " ponder " + ponderMove.toUCIString() : std::string{};
     }
 
 }
@@ -271,8 +270,7 @@ namespace uci {
                 // No legal move (mated or stalemated root): UCI's null move. A ponder
                 // search ends in a real move after ponderhit, so it offers a ponder move too.
                 const bool hasMove = chess::isValidSquare(move.from) && chess::isValidSquare(move.to);
-                std::string bestMove = hasMove ? move.toUCIString() : std::string("0000");
-                if (hasMove) bestMove += ponderSuffix(engine, move);
+                const std::string bestMove = hasMove ? move.toUCIString() + ponderSuffix(engine, move) : std::string("0000");
                 std::lock_guard<std::mutex> lock(searchMutex);
                 searchBestMove = bestMove;
                 searchDone = true;
