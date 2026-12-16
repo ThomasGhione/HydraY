@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
     const uint64_t count = argc > 4 ? std::stoull(argv[4]) : 600'000;
     const std::vector<Record> recs = readRecords(argv[2], offset, count);
     if (recs.empty()) {
-        std::fprintf(stderr, "no records at offset %llu of %s\n", (unsigned long long)offset, argv[2]);
+        std::fprintf(stderr, "no records at offset %" PRIu64 " of %s\n", offset, argv[2]);
         return 1;
     }
 

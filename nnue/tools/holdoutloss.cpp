@@ -52,6 +52,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 #include <thread>
 
 using namespace NNUE::Deep;
@@ -171,21 +172,19 @@ bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
         const int32_t simd = forwardSimd(net, accUs.data(), accThem.data(), bucket);
         const int32_t scal = forwardScalar(net, accUs.data(), accThem.data(), bucket);
         if (simd != scal) {
-            std::fprintf(stderr, "record %llu: simd %d != scalar %d\n", static_cast<unsigned long long>(i), simd, scal);
+            std::fprintf(stderr, "record %" PRIu64 ": simd %d != scalar %d\n", i, simd, scal);
             return false;
         }
 
         const std::string fen = NNUE::recordToFen(r);
         NormPos fenPos;
         if (!parseFenNormPos(fen, fenPos)) {
-            std::fprintf(stderr, "record %llu: FEN path rejected '%s'\n",
-                         static_cast<unsigned long long>(i), fen.c_str());
+            std::fprintf(stderr, "record %" PRIu64 ": FEN path rejected '%s'\n", i, fen.c_str());
             return false;
         }
         accumulatePos(net, nullptr, fenPos, fenUs.data(), fenThem.data());
         if (fenPos.outBucket != bucket || fenUs != accUs || fenThem != accThem) {
-            std::fprintf(stderr, "record %llu: record decoder disagrees with the FEN path\n%s\n",
-                         static_cast<unsigned long long>(i), fen.c_str());
+            std::fprintf(stderr, "record %" PRIu64 ": record decoder disagrees with the FEN path\n%s\n", i, fen.c_str());
             return false;
         }
         if (i < 3) {
@@ -193,7 +192,7 @@ bool selfcheck(const NetworkDeep& net, const std::string& path, uint64_t n) {
                         fen.c_str(), r.score, r.result, bucket, simd);
         }
     }
-    std::printf("selfcheck: %llu records, decoder == FEN path, simd == scalar\n\n", static_cast<unsigned long long>(n));
+    std::printf("selfcheck: %" PRIu64 " records, decoder == FEN path, simd == scalar\n\n", n);
     return true;
 }
 
@@ -255,36 +254,27 @@ int main(int argc, char** argv) {
     }
     const auto bytes = static_cast<uint64_t>(probe.tellg());
     if (bytes % sizeof(Record) != 0) {
-        std::fprintf(stderr, "%s: %llu bytes is not a whole number of 32-byte records\n",
-                     dataPath.c_str(), static_cast<unsigned long long>(bytes));
+        std::fprintf(stderr, "%s: %" PRIu64 " bytes is not a whole number of 32-byte records\n", dataPath.c_str(), bytes);
         return 1;
     }
     const uint64_t total = bytes / sizeof(Record);
     if (opt.offset >= total) {
-        std::fprintf(stderr, "offset %llu is past the end (%llu records)\n",
-                     static_cast<unsigned long long>(opt.offset),
-                     static_cast<unsigned long long>(total));
+        std::fprintf(stderr, "offset %" PRIu64 " is past the end (%" PRIu64 " records)\n", opt.offset, total);
         return 1;
     }
     const uint64_t avail = total - opt.offset;
     const uint64_t n = (opt.count == 0) ? avail : std::min(opt.count, avail);
 
     std::printf("net:     %s\n", netPath.c_str());
-    std::printf("data:    %s (%llu records)\n", dataPath.c_str(),
-                static_cast<unsigned long long>(total));
-    std::printf("range:   %llu records from offset %llu\n",
-                static_cast<unsigned long long>(n),
-                static_cast<unsigned long long>(opt.offset));
+    std::printf("data:    %s (%" PRIu64 " records)\n", dataPath.c_str(), total);
+    std::printf("range:   %" PRIu64 " records from offset %" PRIu64 "\n", n, opt.offset);
     std::printf("target:  wdl %.2f, scale %.0f\n\n", opt.blend, opt.scale);
 
     if (opt.selfcheck > 0 && !selfcheck(net, dataPath, opt.selfcheck)) return 1;
 
     // Dumping must keep file order, so it runs on one thread.
-    int threads = !opt.dumpEvals.empty() ? 1
-                : opt.threads > 0 ? opt.threads
-                                  : static_cast<int>(std::thread::hardware_concurrency());
-    if (threads < 1) threads = 1;
-    if (static_cast<uint64_t>(threads) > n) threads = static_cast<int>(n);
+    const int threads = !opt.dumpEvals.empty() ? 1 : static_cast<int>(std::clamp<uint64_t>(
+        opt.threads > 0 ? static_cast<unsigned>(opt.threads) : std::thread::hardware_concurrency(), 1, n));
 
     std::vector<Totals> partial(static_cast<size_t>(threads));
     std::vector<std::thread> pool;
@@ -301,13 +291,9 @@ int main(int argc, char** argv) {
     Totals all;
     for (const auto& p : partial) all.merge(p);
 
-    uint64_t seen = 0;
-    double lossSum = 0.0, errSum = 0.0;
-    for (int b = 0; b < OUTPUT_BUCKETS; ++b) {
-        seen += all.count[b];
-        lossSum += all.loss[b];
-        errSum += all.absErr[b];
-    }
+    const uint64_t seen = std::accumulate(std::begin(all.count), std::end(all.count), uint64_t{0});
+    const double lossSum = std::accumulate(std::begin(all.loss), std::end(all.loss), 0.0);
+    const double errSum = std::accumulate(std::begin(all.absErr), std::end(all.absErr), 0.0);
     if (seen == 0) {
         std::fprintf(stderr, "no records read\n");
         return 1;
@@ -321,15 +307,13 @@ int main(int argc, char** argv) {
                 100.0 * static_cast<double>(all.result[0]) / n1,
                 100.0 * static_cast<double>(all.result[1]) / n1,
                 100.0 * static_cast<double>(all.result[2]) / n1);
-    std::printf("records              %llu\n\n", static_cast<unsigned long long>(seen));
+    std::printf("records              %" PRIu64 "\n\n", seen);
 
     std::printf("bucket     records        loss   |err| cp\n");
     for (int b = 0; b < OUTPUT_BUCKETS; ++b) {
         if (all.count[b] == 0) { std::printf("%6d           0           -          -\n", b); continue; }
         const auto c = static_cast<double>(all.count[b]);
-        std::printf("%6d  %10llu   %.7f     %6.1f\n", b,
-                    static_cast<unsigned long long>(all.count[b]),
-                    all.loss[b] / c, all.absErr[b] / c);
+        std::printf("%6d  %10" PRIu64 "   %.7f     %6.1f\n", b, all.count[b], all.loss[b] / c, all.absErr[b] / c);
     }
     return 0;
 }

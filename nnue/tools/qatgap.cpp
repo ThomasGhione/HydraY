@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
 
     const std::vector<Record> recs = readRecords(argv[3], offset, count);
     const auto got = static_cast<long>(recs.size());
-    if (got == 0) { std::fprintf(stderr, "no records in %s at %llu\n", argv[3], static_cast<unsigned long long>(offset)); return 1; }
+    if (got == 0) { std::fprintf(stderr, "no records in %s at %" PRIu64 "\n", argv[3], offset); return 1; }
 
     enum { A, D, B, C, N };
     double loss[N] = {}, sq[N] = {}, mean[N] = {}, worst = 0.0;
@@ -234,8 +234,7 @@ int main(int argc, char** argv) {
         worst = std::max(worst, std::abs(total));
     }
 
-    std::printf("%ld positions from record %llu; engine forward differs on %ld\n\n", got,
-                static_cast<unsigned long long>(offset), mismatches);
+    std::printf("%ld positions from record %" PRIu64 "; engine forward differs on %ld\n\n", got, offset, mismatches);
     std::printf("loss  A float            %.7f\n", loss[A] / got);
     std::printf("loss  D l1w rounded      %.7f\n", loss[D] / got);
     std::printf("loss  B weights rounded  %.7f\n", loss[B] / got);

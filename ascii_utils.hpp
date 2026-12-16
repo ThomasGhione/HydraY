@@ -19,7 +19,7 @@
 
 #pragma once
 
-#include <cstddef>
+#include <algorithm>
 #include <string_view>
 
 namespace ascii {
@@ -37,11 +37,7 @@ namespace ascii {
 }
 
 [[nodiscard]] constexpr bool iequals(std::string_view lhs, std::string_view rhs) noexcept {
-    if (lhs.size() != rhs.size()) return false;
-    for (std::size_t i = 0; i < lhs.size(); ++i) {
-        if (toLower(lhs[i]) != toLower(rhs[i])) return false;
-    }
-    return true;
+    return std::ranges::equal(lhs, rhs, {}, toLower, toLower);
 }
 
 } // namespace ascii

@@ -90,9 +90,7 @@ struct MovePicker {
         if (pending == SeePending::Capture) {            // losing capture
             setScore(idx, -CAPTURE_BASE_SCORE + see);
         } else {                                         // quiet that hangs material
-            const int32_t cap = KILLER_2_SCORE - 1;
-            const int32_t s = score(idx);
-            setScore(idx, (s < cap ? s : cap) + see);
+            setScore(idx, std::min(score(idx), KILLER_2_SCORE - 1) + see);
         }
         return true;
     }

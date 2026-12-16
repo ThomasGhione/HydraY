@@ -75,12 +75,6 @@ namespace {
 }
 
 namespace uci {
-    UCI::UCI(engine::Engine& e) : engine(e) {}
-
-    UCI::~UCI() noexcept {
-        stopSearch(false);
-    }
-
     void UCI::emitBestMove(std::string_view move) noexcept {
         emit("bestmove " + std::string(move) + '\n');
         searchPrinted = true;

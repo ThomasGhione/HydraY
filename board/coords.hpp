@@ -39,14 +39,8 @@ inline constexpr bool isValidSquare(Square sq) noexcept { return sq < 64; }
 
 inline Square parseSquare(std::string_view input) noexcept {
     if (input.length() != 2) [[unlikely]] return NO_SQUARE;
-
-    const char fileChar = ascii::toLower(input[0]);
-    const char rankChar = input[1];
-
-    if (fileChar < 'a' || fileChar > 'h' || rankChar < '1' || rankChar > '8') [[unlikely]]
-        return NO_SQUARE;
-
-    return static_cast<Square>(('8' - rankChar) * 8 + (fileChar - 'a'));
+    const char f = ascii::toLower(input[0]), r = input[1];
+    return (f < 'a' || f > 'h' || r < '1' || r > '8') ? NO_SQUARE : static_cast<Square>(('8' - r) * 8 + (f - 'a'));
 }
 
 inline std::string squareToString(Square sq) noexcept {

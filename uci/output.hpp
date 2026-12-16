@@ -34,8 +34,7 @@ namespace uci {
 inline void emit(std::string_view text) noexcept {
     static std::mutex outputMutex;
     const std::lock_guard<std::mutex> lock(outputMutex);
-    std::cout << text;
-    std::cout.flush();
+    std::cout << text << std::flush;
 }
 
 } // namespace uci

@@ -70,11 +70,7 @@ struct CorrectionHistory {
         applyHistoryGravity(*c.nonPawnBlack, bonus * CORR_UPDATE_NON_PAWN / 128, CORR_HIST_LIMIT);
     }
 
-    void clear() noexcept {
-        std::memset(pawn, 0, sizeof(pawn));
-        std::memset(minor, 0, sizeof(minor));
-        std::memset(nonPawn, 0, sizeof(nonPawn));
-    }
+    void clear() noexcept { std::memset(this, 0, sizeof(*this)); }
 
 private:
     struct Cells {

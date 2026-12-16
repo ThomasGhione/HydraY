@@ -41,21 +41,19 @@ bool Board::fenToBoard(const std::string& fen) {
     fenStream >> castling >> ep >> half >> full;
 
     std::array<uint8_t, 64> parsedBoard{};
-    {
-        int rank = 7, file = 0;
-        for (char c : board) {
-            if (c == '/') { if (file != 8) return false; --rank; file = 0; }
-            else if (ascii::isDigit(c)) file += c - '0';
-            else {
-                const size_t piece = PIECE_LETTERS.find(c);   // '.' finds 0: not a piece
-                if (rank < 0 || file > 7 || piece == 0 || piece == std::string_view::npos) return false;
-                parsedBoard[(7 - rank) * 8 + file++] = static_cast<uint8_t>(piece);
-            }
+    int rank = 7, file = 0;
+    for (char c : board) {
+        if (c == '/') { if (file != 8) return false; --rank; file = 0; }
+        else if (ascii::isDigit(c)) file += c - '0';
+        else {
+            const size_t piece = PIECE_LETTERS.find(c);   // '.' finds 0: not a piece
+            if (rank < 0 || file > 7 || piece == 0 || piece == std::string_view::npos) return false;
+            parsedBoard[(7 - rank) * 8 + file++] = static_cast<uint8_t>(piece);
         }
-        if (rank != 0 || file != 8) return false;
-        // The net's output bucket is indexed by the piece count.
-        if (std::ranges::count_if(parsedBoard, [](uint8_t p) { return p != 0; }) > 32) return false;
     }
+    if (rank != 0 || file != 8) return false;
+    // The net's output bucket is indexed by the piece count.
+    if (std::ranges::count_if(parsedBoard, [](uint8_t p) { return p != 0; }) > 32) return false;
 
     chessboard = parsedBoard;
     activeColor = (!active.empty() && (active[0] == 'b' || active[0] == 'B')) ? BLACK : WHITE;

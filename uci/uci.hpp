@@ -25,16 +25,14 @@
 #include <string_view>
 #include <thread>
 
-namespace engine {
-    class Engine;
-}
+namespace engine { class Engine; }
 
 namespace uci {
 
 class UCI {
 public:
-    explicit UCI(engine::Engine& engine);
-    ~UCI() noexcept;
+    explicit UCI(engine::Engine& e) : engine(e) {}
+    ~UCI() noexcept { stopSearch(false); }
 
     [[noreturn]] void mainLoop() noexcept;
     void parseCommand(const std::string& command) noexcept;

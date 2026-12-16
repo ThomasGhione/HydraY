@@ -129,14 +129,12 @@ public:
     bool resize(size_t megabytes) noexcept {
         const size_t buckets = std::bit_floor(std::clamp(megabytes, MIN_HASH_MB, MAX_HASH_MB)
                                               * 1024 * 1024 / (ENTRIES_PER_BUCKET * sizeof(Entry)));
-        if (buckets == bucketMask_ + 1) {
-            clear();
-            return true;
+        if (buckets != bucketMask_ + 1) {
+            auto fresh = allocateHugePages<Entry>(buckets * ENTRIES_PER_BUCKET);
+            if (!fresh) return false;
+            table_ = std::move(fresh);
+            bucketMask_ = buckets - 1;
         }
-        auto fresh = allocateHugePages<Entry>(buckets * ENTRIES_PER_BUCKET);
-        if (!fresh) return false;
-        table_ = std::move(fresh);
-        bucketMask_ = buckets - 1;
         clear();
         return true;
     }
@@ -170,13 +168,8 @@ private:
 
 inline void TT::store(uint64_t key, uint8_t depth, int32_t score, uint8_t flag,
                       uint16_t bestMove, int32_t staticEval) noexcept {
-    Data fresh;
-    fresh.depth = std::min(depth, Entry::MAX_DEPTH);
-    fresh.flag = flag;
-    fresh.age = generation_;
-    fresh.move = bestMove;
-    fresh.score = static_cast<int16_t>(score);
-    fresh.staticEval = static_cast<int16_t>(staticEval);
+    Data fresh{.depth = std::min(depth, Entry::MAX_DEPTH), .flag = flag, .age = generation_, .move = bestMove,
+               .score = static_cast<int16_t>(score), .staticEval = static_cast<int16_t>(staticEval)};
 
     Entry* bucket = bucketFor(key);
     Entry* replaceEntry = &bucket[0];

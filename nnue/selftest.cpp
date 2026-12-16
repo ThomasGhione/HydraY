@@ -45,12 +45,9 @@ bool accumulatorMatchesScratch(const chess::Board& b, const char* context, int g
                    && inc.base[0] == ref.base[0] && inc.base[1] == ref.base[1]
                    && inc.flip[0] == ref.flip[0] && inc.flip[1] == ref.flip[1]
                    && !inc.dirty[0] && !inc.dirty[1];
-    if (!same) {
-        std::cout << "MISMATCH (" << context << ") game " << game << " ply " << ply
-                  << "\n  fen: " << b.boardToFen() << "\n";
-        return false;
-    }
-    return true;
+    if (!same) std::cout << "MISMATCH (" << context << ") game " << game << " ply " << ply
+                         << "\n  fen: " << b.boardToFen() << "\n";
+    return same;
 }
 
 } // namespace

@@ -73,8 +73,7 @@ struct PyrrhicPosition {
 } // namespace
 
 bool SyzygyProber::load(const std::string& path) {
-    loaded_ = tb_init(path.c_str());
-    return loaded_;
+    return loaded_ = tb_init(path.c_str());
 }
 
 int SyzygyProber::maxPieces() const noexcept {

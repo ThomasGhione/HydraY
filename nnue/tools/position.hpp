@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cinttypes>
 #include <cmath>
 #include <cstdint>
 #include <cstring>

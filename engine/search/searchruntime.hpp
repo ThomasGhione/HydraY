@@ -112,11 +112,8 @@ struct SearchRuntime {
     // inherit the previous one; see --seed in datagen.cpp.
     inline void clearHistory() noexcept {
         for (auto& ply : killerMoves) ply[0] = ply[1] = chess::Move{};
-        std::memset(history, 0, sizeof(history));
-        std::memset(counterMoves, 0, sizeof(counterMoves));
-        std::memset(captureHistory, 0, sizeof(captureHistory));
-        std::memset(contHist, 0, sizeof(contHist));
-        std::memset(contHistX, 0, sizeof(contHistX));
+        [](auto&... tables) { (std::memset(&tables, 0, sizeof(tables)), ...); }(
+            history, counterMoves, captureHistory, contHist, contHistX);
         corrHist.clear();
     }
 
@@ -127,10 +124,7 @@ struct SearchRuntime {
             #pragma omp simd
             for (size_t i = 0; i < sizeof(table) / sizeof(int16_t); ++i) cells[i] >>= 1;
         };
-        halve(history);
-        halve(contHist);
-        halve(contHistX);
-        halve(captureHistory);
+        [&](auto&... tables) { (halve(tables), ...); }(history, contHist, contHistX, captureHistory);
     }
 };
 
