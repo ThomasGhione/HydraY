@@ -59,12 +59,8 @@ namespace NNUE {
 
 namespace {
 
-// Defaults and quality filters. A position whose best move captures or
-// promotes is skipped: its score hinges on unresolved tactics.
-constexpr int      DEFAULT_THREADS          = 3;
-constexpr uint64_t DEFAULT_NODES_PER_MOVE   = 8000;
-// 50M positions = 1.6 GB, about a day of a 12-thread machine.
-constexpr uint64_t DEFAULT_SHARD_POSITIONS  = 50'000'000;
+// Quality filters. A position whose best move captures or promotes is
+// skipped: its score hinges on unresolved tactics.
 constexpr int      TARGET_DEPTH_CAP         = 32;
 constexpr int      OPENING_PLIES_MIN        = 8;   // +1 at random -> 8 or 9
 constexpr int32_t  OPENING_MAX_IMBALANCE_CP = 400;
@@ -77,8 +73,7 @@ constexpr int      DRAW_ADJ_PLIES           = 8;
 constexpr int      DRAW_ADJ_MIN_PLY         = 80;
 constexpr int      MAX_GAME_PLIES           = 400;
 // Only the ETA line reads this; --target sets it for a short batch.
-constexpr uint64_t TARGET_POSITIONS_DEFAULT = 5'000'000'000;
-uint64_t           g_targetPositions        = TARGET_POSITIONS_DEFAULT;
+uint64_t           g_targetPositions        = 5'000'000'000;
 // WDL ignores the fifty-move counter: a decisive result counts only below this clock.
 constexpr int      DECISIVE_TB_ADJ_MAX_HMC  = 60;
 
@@ -88,8 +83,7 @@ constexpr int      DECISIVE_TB_ADJ_MAX_HMC  = 60;
 // Seeded games record from ply 0, clamp their scores and skip adjudication.
 // One game in --eg-every is seeded; 1 makes a dedicated batch,
 // which fills the bucket far faster than a mixed run.
-constexpr int      ENDGAME_SEED_EVERY_DEFAULT = 8;
-int                g_endgameSeedEvery = ENDGAME_SEED_EVERY_DEFAULT;
+int                g_endgameSeedEvery = 8;
 constexpr int      ENDGAME_SEED_MIN_MEN = 3; // K+K plus one man
 constexpr int      ENDGAME_SEED_MAX_MEN = 6; // kept inside bucket 0 (2-5 men) plus one
 constexpr int      ENDGAME_SEED_TRIES = 64;
@@ -146,6 +140,12 @@ syzygy::SyzygyProber g_syzygy;
 
 void onStopSignal(int) { g_stop.store(true, std::memory_order_release); }
 
+// Prints "datagen: " and the message to stderr; returns false.
+template <class... Args> bool fail(std::format_string<Args...> fmt, Args&&... args) {
+    std::cerr << "datagen: " << std::format(fmt, std::forward<Args>(args)...);
+    return false;
+}
+
 // Text for a JSON string value: quotes, backslashes and control characters escaped.
 std::string jsonString(std::string_view text) {
     std::string out = "\"";
@@ -165,11 +165,7 @@ std::string readWholeFile(const std::string& path) {
 // Written to path.tmp and renamed, so a reader never sees half a file.
 bool writeWholeFile(const std::string& path, const std::string& text) {
     const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << text;
-        if (!out.flush()) return false;
-    }
+    if (!(std::ofstream(tmp, std::ios::binary | std::ios::trunc) << text).flush()) return false;
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     return !ec;
@@ -226,10 +222,7 @@ public:
             index_ = nextIndex;
             fs::rename(from, partPath(), ec);
             if (!ec) fs::rename(from + ".json", partSidecarPath(), ec);
-            if (ec && fs::exists(from)) {
-                std::cerr << "datagen: cannot move " << from << " to " << partPath() << "\n";
-                return false;
-            }
+            if (ec && fs::exists(from)) return fail("cannot move {} to {}\n", from, partPath());
             std::cout << "[datagen] " << from << " renumbered to " << partPath() << "\n";
         } else {
             index_ = (partIndex >= 0) ? partIndex : nextIndex;
@@ -241,8 +234,7 @@ public:
             std::cout << "[datagen] " << partPath() << " was started with other settings: sealing it\n";
             if (!seal(partSettings.empty() ? std::string("{}") : partSettings) || !openNext()) return false;
         } else if (!writeWholeFile(partSidecarPath(), sidecarText())) {
-            std::cerr << "datagen: cannot write " << partSidecarPath() << "\n";
-            return false;
+            return fail("cannot write {}\n", partSidecarPath());
         }
         return inShard_ < shardSize_ || (seal(sidecarText()) && openNext());
     }
@@ -303,10 +295,7 @@ private:
         out_.close();
         std::error_code ec;
         std::filesystem::resize_file(currentPath(), inShard_ * sizeof(BulletRecord), ec);
-        if (ec) {
-            std::cerr << "datagen: cannot cut the partial record off " << currentPath() << "\n";
-            return false;
-        }
+        if (ec) return fail("cannot cut the partial record off {}\n", currentPath());
         std::cout << "[datagen] " << currentPath() << ": cut a partial record of "
                   << bytes % sizeof(BulletRecord) << " bytes off the end\n";
         return openFile(currentPath());
@@ -349,10 +338,7 @@ private:
     bool openNext() {
         ++index_;
         inShard_ = 0;
-        if (!writeWholeFile(partSidecarPath(), sidecarText())) {
-            std::cerr << "datagen: cannot write " << partSidecarPath() << "\n";
-            return false;
-        }
+        if (!writeWholeFile(partSidecarPath(), sidecarText())) return fail("cannot write {}\n", partSidecarPath());
         return openFile(partPath());
     }
 
@@ -709,14 +695,10 @@ bool lockPrefix(const std::string& prefix) {
 #else
     const std::string path = prefix + ".lock";
     const int fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0644);
-    if (fd < 0) {
-        std::cerr << "datagen: cannot open " << path << "\n";
-        return false;
-    }
+    if (fd < 0) return fail("cannot open {}\n", path);
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        std::cerr << "datagen: " << prefix << " is in use by another datagen (" << path << ")\n";
         ::close(fd);
-        return false;
+        return fail("{} is in use by another datagen ({})\n", prefix, path);
     }
     return true;   // fd stays open until exit
 #endif
@@ -755,11 +737,11 @@ bool parseCount(const char* text, uint64_t& value) {
 
 struct DatagenOptions {
     std::string outPrefix = "nnue/data/hydray";
-    int threads = DEFAULT_THREADS;
-    uint64_t nodesPerMove = DEFAULT_NODES_PER_MOVE;
+    int threads = 3;
+    uint64_t nodesPerMove = 8000;
     const char* netPath = nullptr;
     std::string tbPath = "engine/syzygy/files";
-    uint64_t shardSize = DEFAULT_SHARD_POSITIONS;
+    uint64_t shardSize = 50'000'000;   // 1.6 GB, about a day of a 12-thread machine
     int firstShard = 0;
     uint64_t minFreeGb = 4;
     bool sealOnExit = false;
@@ -794,24 +776,17 @@ bool parseDatagenArgs(int argc, char* argv[], DatagenOptions& o) {
             continue;
         }
         if (!flag.starts_with("--")) {
-            std::cerr << "datagen: unexpected argument '" << flag
-                      << "' (the positional form became flags)\n" << DATAGEN_USAGE;
-            return false;
+            return fail("unexpected argument '{}' (the positional form became flags)\n{}", flag, DATAGEN_USAGE);
         }
         if (value == nullptr) {
-            if (i + 1 >= argc) {
-                std::cerr << "datagen: " << flag << " needs a value\n";
-                return false;
-            }
+            if (i + 1 >= argc) return fail("{} needs a value\n", flag);
             value = argv[++i];
         }
 
         if (const auto c = std::ranges::find_if(counts, [&](const auto& e) { return flag == e.flag; });
             c != std::end(counts)) {
             if (!parseCount(value, *c->value) || *c->value < c->lo || *c->value > c->hi) {
-                std::cerr << "datagen: " << flag << " must be a whole number in "
-                          << c->lo << ".." << c->hi << ", got '" << value << "'\n";
-                return false;
+                return fail("{} must be a whole number in {}..{}, got '{}'\n", flag, c->lo, c->hi, value);
             }
         } else if (const auto t = std::ranges::find_if(texts, [&](const auto& e) { return flag == e.flag; });
                    t != std::end(texts)) {
@@ -821,14 +796,10 @@ bool parseDatagenArgs(int argc, char* argv[], DatagenOptions& o) {
         } else if (flag == "--start") {
             // Rejected, not ignored: a typo would fill a Chess324 pool with standard games.
             const std::string_view mode = value;
-            if (mode != "standard" && mode != "chess324") {
-                std::cerr << "datagen: --start must be standard or chess324\n";
-                return false;
-            }
+            if (mode != "standard" && mode != "chess324") return fail("--start must be standard or chess324\n");
             g_chess324 = (mode == "chess324");
         } else {
-            std::cerr << "datagen: unknown option " << flag << "\n" << DATAGEN_USAGE;
-            return false;
+            return fail("unknown option {}\n{}", flag, DATAGEN_USAGE);
         }
     }
     o.threads = static_cast<int>(threads);
