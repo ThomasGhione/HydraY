@@ -25,6 +25,7 @@
 #include <string_view>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iostream>
 #include <memory>
 #include <ranges>
@@ -95,10 +96,9 @@ bool loadNetwork(const std::string& path) {
         std::cout << "info string EvalFile error: cannot load '" << path << "'\n";
         return false;
     }
-    std::cout << "info string EvalFile: network (" << Deep::HIDDEN << " -> " << Deep::L1_SIZE << " -> 1, "
-              << activeNetwork->fileBuckets << " output buckets"
-              << (activeNetwork->fileThreats ? ", threat inputs)" : ")")
-              << (Deep::hasVnniPath() ? ", VNNI" : ", no VNNI") << ", eval scale x" << scale << "\n";
+    std::cout << std::format("info string EvalFile: network ({} -> {} -> 1, {} output buckets{}{}, eval scale x{:g}\n",
+                             Deep::HIDDEN, Deep::L1_SIZE, activeNetwork->fileBuckets,
+                             activeNetwork->fileThreats ? ", threat inputs)" : ")", Deep::hasVnniPath() ? ", VNNI" : ", no VNNI", scale);
     return true;
 }
 

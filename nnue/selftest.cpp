@@ -19,9 +19,11 @@
 
 #include "selftest.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <iostream>
 #include <random>
 #include <string>
@@ -42,11 +44,9 @@ bool accumulatorMatchesScratch(const chess::Board& b, const char* context, int g
     const Accumulator& inc = b.accumulator();
     const Accumulator& ref = scratch.accumulator();
     const bool same = std::memcmp(inc.v, ref.v, sizeof(inc.v)) == 0
-                   && inc.base[0] == ref.base[0] && inc.base[1] == ref.base[1]
-                   && inc.flip[0] == ref.flip[0] && inc.flip[1] == ref.flip[1]
+                   && std::ranges::equal(inc.base, ref.base) && std::ranges::equal(inc.flip, ref.flip)
                    && !inc.dirty[0] && !inc.dirty[1];
-    if (!same) std::cout << "MISMATCH (" << context << ") game " << game << " ply " << ply
-                         << "\n  fen: " << b.boardToFen() << "\n";
+    if (!same) std::cout << std::format("MISMATCH ({}) game {} ply {}\n  fen: {}\n", context, game, ply, b.boardToFen());
     return same;
 }
 
@@ -71,8 +71,7 @@ int runSelfTest(int argc, char* argv[]) {
         std::cout << refs[i].label << ": " << cp << " cp (stm)\n";
     }
     if (mirrorPair[0] != mirrorPair[1]) {
-        std::cout << "FAIL: mirrored pair differs (" << mirrorPair[0] << " vs "
-                  << mirrorPair[1] << ")\n";
+        std::cout << std::format("FAIL: mirrored pair differs ({} vs {})\n", mirrorPair[0], mirrorPair[1]);
         return 1;
     }
 
