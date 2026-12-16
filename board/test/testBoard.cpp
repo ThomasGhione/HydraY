@@ -54,21 +54,15 @@ const auto boardSuite = [] {
   };
 
   "knight_check_on_c2_is_not_false_mate"_test = []{
-    chess::Board b{};
-    b.fenToBoard("r1b1kb1r/ppp1qppp/8/8/4Q3/8/PPnN1PPP/R1B1KB1R w KQkq - 0 2");
-    const chess::Square kingFrom = chess::parseSquare("e1");
-    const chess::Square escapeSq = chess::parseSquare("d1");
-
+    const chess::Board b("r1b1kb1r/ppp1qppp/8/8/4Q3/8/PPnN1PPP/R1B1KB1R w KQkq - 0 2");
     expect(b.inCheck(chess::Board::WHITE));
-
-    expect(b.kingSafeAfter(0, kingFrom, escapeSq, 0)) << "White can answer the knight check with Kd1\n";
+    expect(b.kingSafeAfter(0, chess::parseSquare("e1"), chess::parseSquare("d1"), 0)) << "White can answer the knight check with Kd1\n";
   };
 
   "repetition_inside_null_move_subtree"_test = []{
     // A cycle played entirely after a null move is a real repetition of the
     // post-null position and must be counted.
-    chess::Board b{};
-    b.fenToBoard("4k3/8/8/8/8/8/8/1N2K1n1 w - - 10 40");
+    chess::Board b("4k3/8/8/8/8/8/8/1N2K1n1 w - - 10 40");
     const auto mv = [](const char* uci) {
       return chess::Move{chess::parseSquare(std::string_view(uci, 2)),
                          chess::parseSquare(std::string_view(uci + 2, 2)), 0};
