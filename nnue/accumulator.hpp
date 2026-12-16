@@ -209,6 +209,27 @@ struct alignas(64) Accumulator {
         for (int i = 0; i < N; ++i) x[i] = static_cast<int16_t>(Add ? x[i] + row[i] : x[i] - row[i]);
 #endif
     }
+
+    // row = src - psub + padd - tsub + tadd (row may be src), one tile at a
+    // time: the compiler vectorises the loop over a tile, not the one over the rows.
+    __attribute__((always_inline))
+    static inline void applyTiles(int16_t* row, const int16_t* src, const int16_t* const* psub, int ns,
+                                  const int16_t* const* padd, int na, const int8_t* const* tsub, int tns,
+                                  const int8_t* const* tadd, int tna) noexcept {
+        constexpr int TILE = 64;
+        static_assert(HIDDEN % TILE == 0);
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            int16_t x[TILE];
+            for (int i = 0; i < TILE; ++i) x[i] = src[b + i];
+            for (int k = 0; k < ns; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - psub[k][b + i]);
+            for (int k = 0; k < na; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + padd[k][b + i]);
+            for (int k = 0; k < tns; ++k) applyThreatTile<false>(x, tsub[k] + b);
+            for (int k = 0; k < tna; ++k) applyThreatTile<true>(x, tadd[k] + b);
+            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
+        }
+    }
 #endif
 
     // row += add - sub over rows of i16 piece weights. Any number of rows
@@ -243,17 +264,7 @@ struct alignas(64) Accumulator {
             _mm256_storeu_si256(d + 6, x6); _mm256_storeu_si256(d + 7, x7);
         }
 #else
-        constexpr int TILE = 64;
-        static_assert(HIDDEN % TILE == 0);
-        for (int b = 0; b < HIDDEN; b += TILE) {
-            int16_t x[TILE];
-            for (int i = 0; i < TILE; ++i) x[i] = row[b + i];
-            for (int k = 0; k < ns; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - sub[k][b + i]);
-            for (int k = 0; k < na; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + add[k][b + i]);
-            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
-        }
+        applyTiles(row, row, sub, ns, add, na, nullptr, 0, nullptr, 0);
 #endif
     }
 
@@ -298,21 +309,7 @@ struct alignas(64) Accumulator {
             }
         }
 #else
-        // Tiled like applyRows: the compiler vectorises the loop over a tile,
-        // not the one over the rows.
-        constexpr int TILE = 64;
-        static_assert(HIDDEN % TILE == 0);
-        for (int b = 0; b < HIDDEN; b += TILE) {
-            int16_t x[TILE];
-            for (int i = 0; i < TILE; ++i) x[i] = src[b + i];
-            for (int k = 0; k < S; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - psub[k][b + i]);
-            for (int k = 0; k < A; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + padd[k][b + i]);
-            for (int k = 0; k < tns; ++k) applyThreatTile<false>(x, tsub[k] + b);
-            for (int k = 0; k < tna; ++k) applyThreatTile<true>(x, tadd[k] + b);
-            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
-        }
+        applyTiles(row, src, psub, S, padd, A, tsub, tns, tadd, tna);
 #endif
     }
 };
