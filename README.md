@@ -41,7 +41,9 @@ make EXE=<name> [CXX=...] [EVALFILE=<net>]   # OpenBench build, optional net to 
 ```
 
 Objects go to `output/`. `make release` hides the tuning options
-(`-DHYDRAY_RELEASE`); every other build keeps them for `tuning/`.
+(`-DHYDRAY_RELEASE`); every other build keeps them for `tuning/`. With clang
+it also builds the Linux binaries with PGO, which needs `llvm-profdata` and a
+CPU that can run all four targets (AVX-VNNI included).
 
 ## Running
 

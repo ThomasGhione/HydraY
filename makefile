@@ -91,6 +91,8 @@ WIN_PRODFLAGS = -std=c++23 -Wall -Wextra -Wpedantic -O3 $(WIN_ARCH) $(RELEASE_FL
 #   x86-64-v3         AVX2, BMI2: the rest from Haswell and Zen 3 on
 #   x86-64-v3-nobmi2  AVX2 only: Zen 1/2, whose PEXT is microcoded
 #   x86-64-v2         neither, for older CPUs (about 65% of v3's speed)
+# With clang the Linux binaries are built with `make pgo` (+1 to 2% on the v3
+# targets, same tree); its training run needs a CPU that can run every target.
 VERSION = $(shell sed -n 's/.*id name HydraY \([0-9.]*\).*/\1/p' $(ROOT_DIR)/uci/uci.cpp)
 RELEASE_DIR := $(ROOT_DIR)/release
 RELEASE_ISAS := x86-64-v3-vnni x86-64-v3 x86-64-v3-nobmi2 x86-64-v2
@@ -231,7 +233,7 @@ prod_windows:
 
 # Release binaries in release/
 define release_isa
-	$(MAKE) prod ARCH="$(RELEASE_ARCH_$(1))" RELEASE_FLAGS="-DHYDRAY_RELEASE $(STATIC_FLAGS)" OUTPUT_DIR=$(OUTPUT_DIR)/$(1) \
+	$(MAKE) $(if $(findstring clang,$(CXX)),pgo,prod) ARCH="$(RELEASE_ARCH_$(1))" RELEASE_FLAGS="-DHYDRAY_RELEASE $(STATIC_FLAGS)" OUTPUT_DIR=$(OUTPUT_DIR)/$(1) \
 		NAME_APP=$(RELEASE_DIR)/hydray-$(VERSION)-linux-$(1)
 	$(MAKE) prod_windows WIN_ARCH="$(RELEASE_ARCH_$(1))" RELEASE_FLAGS=-DHYDRAY_RELEASE OUTPUT_DIR=$(OUTPUT_DIR)/$(1) \
 		NAME_APP_WIN=$(RELEASE_DIR)/hydray-$(VERSION)-windows-$(1).exe
