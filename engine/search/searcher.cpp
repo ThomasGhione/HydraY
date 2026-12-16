@@ -237,28 +237,21 @@ uint64_t totalNodesSearched(const SearchRuntime& runtime) noexcept {
     return total;
 }
 
-// The principal variation read back from the TT. Each move is checked against
-// the legal moves (a key collision could store an illegal one) and the walk
-// stops at a repetition or at the fifty-move rule, where the game is over.
-// The board is left as found.
-std::string buildPvFromTT(Board& board, const TT& tt, int maxLen) noexcept {
-    std::array<Move, MAX_PLY> pvMoves{};
-    std::array<Board::MoveState, MAX_PLY> states{};
-    int applied = 0;
-    std::string pv;
-    while (applied < maxLen && applied < MAX_PLY && !board.isFiftyMoveRule() && board.countRepetitions() < 3) {
-        const Move mv = tt.probeDecodedMove(board.getHash());
-        if (!chess::isValidSquare(mv.from)) break;
+// The principal variation: move, then up to 15 moves read back from the TT on a
+// copy of the board. Each is checked against the legal moves (a key collision
+// could store an illegal one) and the walk stops at a repetition or at the
+// fifty-move rule, where the game is over.
+std::string buildPv(Board board, const TT& tt, Move move) noexcept {
+    std::string pv = move.toUCIString();
+    Board::MoveState st{};
+    for (int n = 0; n < 15; ++n) {
+        board.doMove(move, st);
+        if (board.isFiftyMoveRule() || board.countRepetitions() >= 3) break;
+        move = tt.probeDecodedMove(board.getHash());
+        if (!chess::isValidSquare(move.from)) break;
         const MoveList legal = MoveGenerator::generateLegalMoves(board);
-        if (std::find(legal.begin(), legal.end(), mv) == legal.end()) break;
-        if (!pv.empty()) pv += ' ';
-        pv += mv.toUCIString();
-        pvMoves[applied] = mv;
-        board.doMove(mv, states[applied++]);
-    }
-    while (applied > 0) {
-        --applied;
-        board.undoMove(pvMoves[applied], states[applied]);
+        if (std::find(legal.begin(), legal.end(), move) == legal.end()) break;
+        pv += ' ' + move.toUCIString();
     }
     return pv;
 }
@@ -267,7 +260,7 @@ std::string buildPvFromTT(Board& board, const TT& tt, int maxLen) noexcept {
 // follows the TT from the position after it: the root entry itself may already
 // hold a helper's move.
 void emitUciInfoLine(int depth, int32_t score, const SearchRuntime& runtime,
-                     Board& rootBoard, const Move& firstMove) noexcept {
+                     const Board& rootBoard, const Move& firstMove) noexcept {
     const int64_t timeMs = (runtime.timeManager != nullptr) ? runtime.timeManager->elapsedMs() : 0;
     const uint64_t nodes = totalNodesSearched(runtime);
     const int64_t nps = (timeMs > 0)
@@ -275,14 +268,10 @@ void emitUciInfoLine(int depth, int32_t score, const SearchRuntime& runtime,
         : 0;
 
     const int32_t mateMoves = (MATE_VALUE - std::abs(score) + 1) / 2;
-    Board::MoveState state;
-    rootBoard.doMove(firstMove, state);
-    const std::string rest = buildPvFromTT(rootBoard, *runtime.transpositionTable, 15);
-    rootBoard.undoMove(firstMove, state);
-    uci::emit(std::format("info depth {} score {} {} nodes {} nps {} time {} pv {}{}{}\n", depth,
+    uci::emit(std::format("info depth {} score {} {} nodes {} nps {} time {} pv {}\n", depth,
                           std::abs(score) >= MATE_BOUND ? "mate" : "cp",
                           std::abs(score) >= MATE_BOUND ? (score > 0 ? mateMoves : -mateMoves) : score,
-                          nodes, nps, timeMs, firstMove.toUCIString(), rest.empty() ? "" : " ", rest));
+                          nodes, nps, timeMs, buildPv(rootBoard, *runtime.transpositionTable, firstMove)));
 }
 
 } // namespace
@@ -973,8 +962,7 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
             result.bestMove = tbBest->move;
             result.bestScore = runtime.eval = tbScore;
             if (runtime.emitUciInfo) {
-                uci::emit("info depth 1 score cp " + std::to_string(tbScore) + " tbrank " + std::to_string(tbBest->tbRank)
-                          + " pv " + tbBest->move.toUCIString() + "\n");
+                uci::emit(std::format("info depth 1 score cp {} tbrank {} pv {}\n", tbScore, tbBest->tbRank, tbBest->move.toUCIString()));
             }
             return result;
         }

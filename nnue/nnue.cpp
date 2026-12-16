@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <ranges>
 
 #include "../board/board.hpp"
 #include "accumulator.hpp"
@@ -59,11 +60,8 @@ double measureScale() {
                                 static_cast<size_t>(g_hydrayScaleRefEnd - g_hydrayScaleRefStart));
     chess::Board b;
     int64_t refSum = 0, netSum = 0;
-    for (size_t pos = 0; pos < text.size();) {
-        size_t end = text.find('\n', pos);
-        if (end == std::string_view::npos) end = text.size();
-        const std::string_view line = text.substr(pos, end - pos);
-        pos = end + 1;
+    for (const auto part : std::views::split(text, '\n')) {
+        const std::string_view line(part.begin(), part.end());
         if (line.empty() || line.front() == '#') continue;
         const size_t space = line.find(' ');
         int ref = 0;

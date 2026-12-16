@@ -21,6 +21,7 @@
 
 #include <array>
 #include <chrono>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,13 +47,11 @@ constexpr std::array<BenchPosition, 6> BENCH_POSITIONS = {{
     {"open",       "r2qkbnr/ppp2ppp/2np4/4p3/2B1P1b1/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 0 1"},
 }};
 
-constexpr int DEFAULT_BENCH_DEPTH = 14;
-
 } // namespace
 
 int runBenchCommand(int argc, char* argv[]) {
     // argv is [0]=./chess [1]=bench [2]=<depth>
-    const int depth = (argc >= 3) ? std::atoi(argv[2]) : DEFAULT_BENCH_DEPTH;
+    const int depth = (argc >= 3) ? std::atoi(argv[2]) : 14;
     if (depth < 1 || depth > MAX_ITERATION_DEPTH) {
         std::fprintf(stderr, "usage: chess bench [depth 1-%d]\n", MAX_ITERATION_DEPTH);
         return 1;
@@ -74,13 +73,12 @@ int runBenchCommand(int argc, char* argv[]) {
         elapsed += std::chrono::steady_clock::now() - start;
         const uint64_t nodes = engine.searchRuntime.nodesSearched;
         totalNodes += nodes;
-        std::printf("%-12s %llu nodes\n", position.name, static_cast<unsigned long long>(nodes));
+        std::printf("%-12s %" PRIu64 " nodes\n", position.name, nodes);
     }
 
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
     const uint64_t nps = us > 0 ? totalNodes * 1'000'000 / static_cast<uint64_t>(us) : 0;
-    std::printf("%llu nodes %llu nps\n", static_cast<unsigned long long>(totalNodes),
-                static_cast<unsigned long long>(nps));
+    std::printf("%" PRIu64 " nodes %" PRIu64 " nps\n", totalNodes, nps);
     return 0;
 }
 
