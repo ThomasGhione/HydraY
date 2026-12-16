@@ -189,8 +189,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        double y[N];
-        double yA = fl.l2b[fb], yD = fl.l2b[fb], yB = q.l2b[bucket], yC = q.l2b[bucket];
+        double y[N] = {fl.l2b[fb], fl.l2b[fb], q.l2b[bucket], q.l2b[bucket]};   // A, D, B, C
         for (int o = 0; o < L1_SIZE; ++o) {
             const float* wf = &fl.l1w[(size_t(fb) * L1_SIZE + o) * HIDDEN];
             const int8_t* wq = q.l1w[bucket][o];
@@ -204,13 +203,12 @@ int main(int argc, char** argv) {
                 zC += pi[i] * wq[i];
             }
             const float l2 = fl.l2w[fb * L1_SIZE + o];
-            yA += screlu(zA + fl.l1b[fb * L1_SIZE + o]) * l2;
-            yD += screlu(zD + fl.l1b[fb * L1_SIZE + o]) * l2;
-            yB += screlu(zB + q.l1b[bucket][o]) * q.l2w[bucket][o];
-            yC += screlu(static_cast<float>(zC) / static_cast<float>(QA * QB) + q.l1b[bucket][o]) * q.l2w[bucket][o];
+            y[A] += screlu(zA + fl.l1b[fb * L1_SIZE + o]) * l2;
+            y[D] += screlu(zD + fl.l1b[fb * L1_SIZE + o]) * l2;
+            y[B] += screlu(zB + q.l1b[bucket][o]) * q.l2w[bucket][o];
+            y[C] += screlu(static_cast<float>(zC) / static_cast<float>(QA * QB) + q.l1b[bucket][o]) * q.l2w[bucket][o];
         }
-        y[A] = yA; y[D] = yD; y[B] = yB; y[C] = yC;
-        if (std::lround(static_cast<float>(yC) * SCALE) != forwardScalar(q, iUs.data(), iThem.data(), bucket)) ++mismatches;
+        if (std::lround(static_cast<float>(y[C]) * SCALE) != forwardScalar(q, iUs.data(), iThem.data(), bucket)) ++mismatches;
 
         const double target = 0.3 * (r.result / 2.0) + 0.7 * sigmoid(r.score / 400.0);
         for (int k = 0; k < N; ++k) {

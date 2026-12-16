@@ -68,12 +68,6 @@ namespace {
 
 using Bits = std::vector<uint64_t>;
 
-[[nodiscard]] long popcountAll(const Bits& b) noexcept {
-    long n = 0;
-    for (const uint64_t w : b) n += std::popcount(w);
-    return n;
-}
-
 [[nodiscard]] long zeroGroups(const std::vector<Bits>& zero, const int* g, size_t words) noexcept {
     long n = 0;
     const uint64_t* p0 = zero[g[0]].data();
@@ -111,17 +105,9 @@ using Bits = std::vector<uint64_t>;
     std::vector<int> perm;
     perm.reserve(PAIRWISE_OUT);
     for (int g = 0; g < PAIRWISE_OUT / 4; ++g) {
-        int seed = -1;
-        long best = -1;
-        for (int j = 0; j < PAIRWISE_OUT; ++j)
-            if (used[j] == 0) {
-                const long c = popcountAll(zero[j]);
-                if (c > best) { best = c; seed = j; }
-            }
-        used[seed] = 1;
-        perm.push_back(seed);
-        Bits cur = zero[seed];
-        for (int k = 1; k < 4; ++k) {
+        // Each pick shares the most zeros with the group so far; all ones makes the first the sparsest.
+        Bits cur(words, ~0ULL);
+        for (int k = 0; k < 4; ++k) {
             int pick = -1;
             long bc = -1;
             for (int j = 0; j < PAIRWISE_OUT; ++j)
