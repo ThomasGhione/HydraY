@@ -184,6 +184,75 @@ static_assert(L1_SIZE % 8 == 0, "activateAndOutput works eight outputs at a time
 } // namespace
 #endif // __AVX2__
 
+#if defined(__SSE4_1__) && !defined(__AVX2__)
+#include <smmintrin.h>
+
+namespace {
+
+// The builds without AVX2 (x86-64-v2): the same sparse L1 as below, driven by
+// the non-zero groups of four inputs, with pmaddwd on i16 lanes (exact).
+int32_t forwardSse(const NetworkDeep& net, const int16_t* accStm, const int16_t* accNtm,
+                   int outputBucket) noexcept {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i qa   = _mm_set1_epi16(static_cast<int16_t>(QA));
+    const __m128i div  = _mm_set1_epi16(static_cast<int16_t>(32897));
+    // 8 pairwise values in i16 lanes, as pairwiseBlock computes them.
+    const auto block = [&](const int16_t* acc, int j) noexcept {
+        const auto clamped = [&](int at) noexcept {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(acc + at));
+            return _mm_min_epi16(_mm_max_epi16(v, zero), qa);
+        };
+        const __m128i p = _mm_mullo_epi16(clamped(j), clamped(j + PAIRWISE_OUT));
+        return _mm_srli_epi16(_mm_mulhi_epu16(p, div), 7);
+    };
+
+    alignas(16) uint8_t h[HIDDEN];
+    uint16_t nnz[HIDDEN / 4];
+    int count = 0;
+    for (int s = 0; s < 2; ++s) {
+        const int16_t* acc = s == 0 ? accStm : accNtm;
+        for (int j = 0; j < PAIRWISE_OUT; j += 16) {
+            const int at = s * PAIRWISE_OUT + j;
+            const __m128i v = _mm_packus_epi16(block(acc, j), block(acc, j + 8));
+            _mm_store_si128(reinterpret_cast<__m128i*>(h + at), v);
+            const int mask = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(v, zero))) ^ 0xF;
+            for (int g = 0; g < 4; ++g) {
+                nnz[count] = static_cast<uint16_t>(at / 4 + g);
+                count += (mask >> g) & 1;
+            }
+        }
+    }
+
+    static_assert(L1_SIZE % 4 == 0, "forwardSse works four outputs at a time");
+    __m128i acc4[L1_SIZE / 4] = {};
+    for (int i = 0; i < count; ++i) {
+        uint32_t group;
+        std::memcpy(&group, h + 4 * nnz[i], sizeof(group));
+        const __m128i in = _mm_cvtepu8_epi16(_mm_cvtsi32_si128(static_cast<int>(group)));
+        const __m128i first = _mm_shuffle_epi32(in, 0x00), second = _mm_shuffle_epi32(in, 0x55);
+        const int8_t* w = net.l1wT[outputBucket][nnz[i]];
+        for (int r = 0; r < L1_SIZE / 4; ++r) {
+            const auto dot = [&](int at, __m128i pair) noexcept {
+                const __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(w + at + 8 * r));
+                return _mm_madd_epi16(_mm_cvtepi8_epi16(x), pair);
+            };
+            acc4[r] = _mm_add_epi32(acc4[r], _mm_add_epi32(dot(0, first), dot(2 * L1_SIZE, second)));
+        }
+    }
+
+    alignas(16) int32_t sums[L1_SIZE];
+    for (int r = 0; r < L1_SIZE / 4; ++r)
+        _mm_store_si128(reinterpret_cast<__m128i*>(sums + 4 * r), acc4[r]);
+    float a1[L1_SIZE];
+    for (int o = 0; o < L1_SIZE; ++o)
+        a1[o] = screlu(static_cast<float>(sums[o]) / static_cast<float>(QA * QB)
+                       + net.l1b[outputBucket][o]);
+    return outputLayer(net, a1, outputBucket);
+}
+
+} // namespace
+#endif // __SSE4_1__ && !__AVX2__
+
 bool hasVnniPath() noexcept {
 #if defined(__AVX2__) && defined(__AVXVNNI__)
     return true;
@@ -195,7 +264,9 @@ bool hasVnniPath() noexcept {
 int32_t forwardSimd(const NetworkDeep& net,
                     const int16_t* accStm, const int16_t* accNtm,
                     int outputBucket) noexcept {
-#if !defined(__AVX2__)
+#if !defined(__AVX2__) && defined(__SSE4_1__)
+    return forwardSse(net, accStm, accNtm, outputBucket);
+#elif !defined(__AVX2__)
     return forwardScalar(net, accStm, accNtm, outputBucket);
 #else
     alignas(32) int32_t sums[L1_SIZE];
@@ -458,6 +529,15 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
             for (int i = 0; i < HIDDEN; ++i)
                 net.l1w16[b][o][i] = net.l1w[b][o][i];
 
+#if !defined(__AVX2__)
+    // l1wT as forwardSse reads it: for each group of four inputs, two tables of
+    // 16 outputs x 2 weights, one per pair of inputs.
+    for (int b = 0; b < OUTPUT_BUCKETS; ++b)
+        for (int g = 0; g < HIDDEN / 4; ++g)
+            for (int o = 0; o < L1_SIZE; ++o)
+                for (int k = 0; k < 4; ++k)
+                    net.l1wT[b][g][(k / 2) * 2 * L1_SIZE + 2 * o + k % 2] = net.l1w[b][o][4 * g + k];
+#else
     // l1wT: the same weights, indexed by GROUP OF FOUR INPUTS instead of by
     // output, so the sparse loop finds everything a group needs in 64
     // contiguous bytes. The two halves of those 64 bytes are the two vpdpbusd
@@ -477,6 +557,7 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
                     const int src   = block + PACKUS_MAP[pos - block]; // source neuron
                     net.l1wT[b][g][(o & 7) * 4 + k + (o < 8 ? 0 : 32)] = net.l1w[b][o][src];
                 }
+#endif
     return true;
 }
 

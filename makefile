@@ -90,7 +90,7 @@ WIN_PRODFLAGS = -std=c++23 -Wall -Wextra -Wpedantic -O3 $(WIN_ARCH) $(RELEASE_FL
 #   x86-64-v3-vnni    AVX-VNNI: Intel 12th gen and later, Zen 5 (+30% over v3)
 #   x86-64-v3         AVX2, BMI2: the rest from Haswell and Zen 3 on
 #   x86-64-v3-nobmi2  AVX2 only: Zen 1/2, whose PEXT is microcoded
-#   x86-64-v2         neither, for older CPUs (about a third of v3's speed)
+#   x86-64-v2         neither, for older CPUs (about 70% of v3's speed)
 VERSION = $(shell sed -n 's/.*id name HydraY \([0-9.]*\).*/\1/p' $(ROOT_DIR)/uci/uci.cpp)
 RELEASE_DIR := $(ROOT_DIR)/release
 RELEASE_ISAS := x86-64-v3-vnni x86-64-v3 x86-64-v3-nobmi2 x86-64-v2
