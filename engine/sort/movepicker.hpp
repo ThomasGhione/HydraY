@@ -21,7 +21,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <utility>
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif

@@ -32,7 +32,6 @@
 #include <format>
 #include <fstream>
 #include <iostream>
-#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -809,15 +808,10 @@ int runDatagen(int argc, char* argv[]) {
 
     // Labeler network: the given path, else the embedded net. A bad path fails
     // hard: falling back to another net would mislabel days of data.
-    if (opts.netPath != nullptr) {
-        if (!loadNetwork(opts.netPath)) {
-            std::cerr << "datagen: cannot load network '" << opts.netPath << "'\n";
-            return 1;
-        }
-    } else if (!activateEmbedded()) {
-        std::cerr << "datagen: embedded network failed validation\n";
-        return 1;
-    }
+    const bool netOk = opts.netPath != nullptr
+        ? loadNetwork(opts.netPath) || fail("cannot load network '{}'\n", opts.netPath)
+        : activateEmbedded() || fail("embedded network failed validation\n");
+    if (!netOk) return 1;
 
     const std::filesystem::path parent =
         std::filesystem::path(opts.outPrefix).parent_path();

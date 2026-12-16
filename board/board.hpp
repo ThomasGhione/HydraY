@@ -24,9 +24,7 @@
 #include <string>
 #include <array>
 #include <cstdint>
-#include <cctype>
 #include <cstddef>
-#include <cstring>
 #include <memory>
 
 #include "../nnue/accumulator.hpp"

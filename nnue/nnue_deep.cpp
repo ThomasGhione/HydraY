@@ -19,7 +19,6 @@
 
 #include "network_deep.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>

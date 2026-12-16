@@ -19,7 +19,6 @@
 
 // Performance tests for the chess engine
 
-#include <bit>
 #include "../../engine.hpp"
 #include "../../../nnue/nnue.hpp"
 #include "../../sort/move_generator.hpp"

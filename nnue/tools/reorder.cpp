@@ -45,15 +45,11 @@
 #include "position.hpp"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <numeric>
-#include <string>
 #include <utility>
 #include <vector>
 

@@ -39,7 +39,6 @@
 // i16; l0f factoriser already merged into l0w at save).
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 
 namespace NNUE {
