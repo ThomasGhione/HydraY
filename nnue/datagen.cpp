@@ -56,9 +56,6 @@
 #include "bulletformat.hpp"
 #include "nnue.hpp"
 
-extern "C" const unsigned char g_hydrayEmbeddedNetStart[];
-extern "C" const unsigned char g_hydrayEmbeddedNetEnd[];
-
 namespace NNUE {
 
 namespace {
@@ -524,8 +521,7 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
 
     std::vector<PendingRecord> pending;
     pending.reserve(128);
-    int whiteWinStreak = 0;
-    int blackWinStreak = 0;
+    int winStreak = 0; // plies won for white (> 0) or for black (< 0)
     int drawStreak = 0;
     int whiteResultX2 = -1;
     int ply = openingPlies;
@@ -594,10 +590,9 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
             pending.push_back(packPosition(b, static_cast<int16_t>(target)));
         }
 
-        whiteWinStreak = (whiteScore >=  WIN_ADJ_CP) ? whiteWinStreak + 1 : 0;
-        blackWinStreak = (whiteScore <= -WIN_ADJ_CP) ? blackWinStreak + 1 : 0;
-        if (whiteWinStreak >= WIN_ADJ_PLIES) { whiteResultX2 = 2; break; }
-        if (blackWinStreak >= WIN_ADJ_PLIES) { whiteResultX2 = 0; break; }
+        winStreak = whiteScore >=  WIN_ADJ_CP ? std::max(winStreak, 0) + 1
+                  : whiteScore <= -WIN_ADJ_CP ? std::min(winStreak, 0) - 1 : 0;
+        if (std::abs(winStreak) >= WIN_ADJ_PLIES) { whiteResultX2 = winStreak > 0 ? 2 : 0; break; }
         drawStreak = (ply >= DRAW_ADJ_MIN_PLY && std::abs(whiteScore) <= DRAW_ADJ_CP)
             ? drawStreak + 1 : 0;
         if (drawStreak >= DRAW_ADJ_PLIES) { whiteResultX2 = 1; break; }
@@ -617,15 +612,13 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
         const WriteStatus status = g_writer.write(flat);
         if (status != WriteStatus::Ok) {
             const uint64_t free = freeBytes();
-            if (free < g_minFreeBytes + DISK_RESUME_MARGIN) {
-                // Full disk: pause until the guard sees room again.
-                if (!g_diskPaused.exchange(true)) {
-                    std::cerr << "datagen: write failed with " << free / (1 << 20)
-                              << " MB free - paused until there is room\n";
-                }
-            } else {
-                std::cerr << "datagen: write failed with " << free / (1 << 20)
-                          << " MB free (not a full disk) - stopping\n";
+            // Full disk: pause until the guard sees room again. Anything else stops.
+            const bool full = free < g_minFreeBytes + DISK_RESUME_MARGIN;
+            if (!full || !g_diskPaused.exchange(true)) {
+                std::cerr << "datagen: write failed with " << free / (1 << 20) << " MB free"
+                          << (full ? " - paused until there is room\n" : " (not a full disk) - stopping\n");
+            }
+            if (!full) {
                 g_exitCode.store(1);
                 g_stop.store(true, std::memory_order_release);
             }
@@ -709,9 +702,13 @@ MetaCounters loadMeta(const std::string& metaPath) {
     return m;
 }
 
-void saveMeta(const std::string& metaPath, const MetaCounters& m) {
+// Writes the lifetime totals (resumed + this run) and returns them.
+MetaCounters saveMeta(const std::string& metaPath, const MetaCounters& resumed) {
+    const MetaCounters m{resumed.games + g_totalGames.load(std::memory_order_relaxed),
+                         resumed.tbAdjudications + g_totalTbAdjudications.load(std::memory_order_relaxed)};
     std::ofstream out(metaPath, std::ios::trunc);
     if (out) out << m.games << " " << m.tbAdjudications << "\n";
+    return m;
 }
 
 std::string hostName() {
@@ -727,12 +724,10 @@ std::string hostName() {
 // FNV-1a 64 of the labeler net: tells two nets apart in the manifests.
 std::string netFingerprint(const char* netPath) {
     const std::string file = netPath != nullptr ? readWholeFile(netPath) : std::string();
-    const unsigned char* data = netPath != nullptr
-        ? reinterpret_cast<const unsigned char*>(file.data()) : g_hydrayEmbeddedNetStart;
-    const size_t size = netPath != nullptr
-        ? file.size() : static_cast<size_t>(g_hydrayEmbeddedNetEnd - g_hydrayEmbeddedNetStart);
+    const std::span<const unsigned char> data = netPath != nullptr
+        ? std::span(reinterpret_cast<const unsigned char*>(file.data()), file.size()) : embeddedNet();
     uint64_t h = 0xcbf29ce484222325ULL;
-    for (size_t i = 0; i < size; ++i) h = (h ^ data[i]) * 0x100000001b3ULL;
+    for (const unsigned char c : data) h = (h ^ c) * 0x100000001b3ULL;
     char hex[17];
     std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
     return hex;
@@ -887,16 +882,12 @@ int runDatagen(int argc, char* argv[]) {
         std::cout << DATAGEN_USAGE;
         return 0;
     }
-    const std::string& outPrefix = opts.outPrefix;
-    const int threads = opts.threads;
-    const uint64_t nodesPerMove = opts.nodesPerMove;
 
     // Labeler network: the given path, else the embedded net. A bad path fails
     // hard: falling back to another net would mislabel days of data.
-    const char* netPath = opts.netPath;
-    if (netPath != nullptr) {
-        if (!loadNetwork(netPath)) {
-            std::cerr << "datagen: cannot load network '" << netPath << "'\n";
+    if (opts.netPath != nullptr) {
+        if (!loadNetwork(opts.netPath)) {
+            std::cerr << "datagen: cannot load network '" << opts.netPath << "'\n";
             return 1;
         }
     } else if (!activateEmbedded()) {
@@ -905,7 +896,7 @@ int runDatagen(int argc, char* argv[]) {
     }
 
     const std::filesystem::path parent =
-        std::filesystem::path(outPrefix).parent_path();
+        std::filesystem::path(opts.outPrefix).parent_path();
     if (!parent.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(parent, ec);
@@ -920,31 +911,30 @@ int runDatagen(int argc, char* argv[]) {
     std::signal(SIGTERM, onStopSignal);
 
     // Without tables the endgames are simply played out.
-    const std::string& tbPath = opts.tbPath;
-    const bool tbOn = g_syzygy.load(tbPath) && g_syzygy.maxPieces() >= 3;
+    const bool tbOn = g_syzygy.load(opts.tbPath) && g_syzygy.maxPieces() >= 3;
 
-    const uint64_t resumedPositions = countExistingPositions(outPrefix);
-    const std::string metaPath = outPrefix + ".meta";
+    const uint64_t resumedPositions = countExistingPositions(opts.outPrefix);
+    const std::string metaPath = opts.outPrefix + ".meta";
     const MetaCounters resumedMeta = loadMeta(metaPath);
-    if (!lockPrefix(outPrefix)) return 1;
-    g_dataDir = std::filesystem::path(outPrefix).parent_path().string();
+    if (!lockPrefix(opts.outPrefix)) return 1;
+    g_dataDir = std::filesystem::path(opts.outPrefix).parent_path().string();
     if (g_dataDir.empty()) g_dataDir = ".";
     g_minFreeBytes = opts.minFreeGb << 30;
     const std::string machine = opts.machine.empty() ? hostName() : opts.machine;
     // One "key": value per line; the shard fields are added at the seal.
     const std::string settings =
-          "  \"prefix\": " + jsonString(std::filesystem::path(outPrefix).filename().string())
+          "  \"prefix\": " + jsonString(std::filesystem::path(opts.outPrefix).filename().string())
         + ",\n  \"machine\": " + jsonString(machine)
         + ",\n  \"build\": " + jsonString(opts.build)
-        + ",\n  \"net\": " + jsonString(netPath != nullptr ? netPath : "embedded")
-        + ",\n  \"net_fnv1a64\": " + jsonString(netFingerprint(netPath))
-        + ",\n  \"nodes_per_move\": " + std::to_string(nodesPerMove)
+        + ",\n  \"net\": " + jsonString(opts.netPath != nullptr ? opts.netPath : "embedded")
+        + ",\n  \"net_fnv1a64\": " + jsonString(netFingerprint(opts.netPath))
+        + ",\n  \"nodes_per_move\": " + std::to_string(opts.nodesPerMove)
         + ",\n  \"start\": " + jsonString(g_chess324 ? "chess324" : "standard")
         + ",\n  \"eg_every\": " + std::to_string(g_endgameSeedEvery)
         + ",\n  \"syzygy_men\": " + std::to_string(tbOn ? g_syzygy.maxPieces() : 0)
         + ",\n  \"draw_adj_cp\": " + std::to_string(DRAW_ADJ_CP)
         + ",\n  \"seed\": " + std::to_string(g_benchSeed);
-    if (!g_writer.open(outPrefix, opts.shardSize, settings, opts.firstShard)) return 1;
+    if (!g_writer.open(opts.outPrefix, opts.shardSize, settings, opts.firstShard)) return 1;
 
     std::cout << "HydraY datagen - bulletformat self-play data\n"
               << "  output : " << g_writer.pattern()
@@ -956,9 +946,9 @@ int runDatagen(int argc, char* argv[]) {
               << "  machine: " << machine << "  build: " << opts.build << "\n"
               << "  resume : " << fmtCount(resumedPositions)
               << " positions already on disk for this prefix\n"
-              << "  labels : NNUE (" << (netPath != nullptr ? netPath : "embedded")
+              << "  labels : NNUE (" << (opts.netPath != nullptr ? opts.netPath : "embedded")
               << ", eval scale x" << evalScale() << ")\n"
-              << "  threads: " << threads << "  nodes/move: " << nodesPerMove << "\n"
+              << "  threads: " << opts.threads << "  nodes/move: " << opts.nodesPerMove << "\n"
               << "  filters: ply>=" << MIN_RECORD_PLY << ", not in check, quiet bestmove, |cp|<="
               << MAX_RECORD_SCORE_CP << "\n"
               << "  target : " << fmtCount(g_targetPositions)
@@ -974,7 +964,7 @@ int runDatagen(int argc, char* argv[]) {
               << "-man position (fills output bucket 0)"
               << (g_endgameSeedEvery == 1 ? "  [DEDICATED BATCH]" : "") << "\n"
               << "  syzygy : " << (tbOn
-                     ? std::string("adjudication ON (") + tbPath + ", "
+                     ? std::string("adjudication ON (") + opts.tbPath + ", "
                        + std::to_string(g_syzygy.maxPieces()) + "-man)"
                      : "OFF (no tablebases found - endgames played out)") << "\n"
               << "  stop   : Ctrl+C / SIGTERM (partial games are discarded)\n"
@@ -989,10 +979,10 @@ int runDatagen(int argc, char* argv[]) {
     }
 
     std::vector<std::thread> workers;
-    workers.reserve(static_cast<size_t>(threads));
-    g_activeWorkers.store(threads, std::memory_order_release);
-    for (int t = 0; t < threads; ++t) {
-        workers.emplace_back(workerLoop, t, nodesPerMove);
+    workers.reserve(static_cast<size_t>(opts.threads));
+    g_activeWorkers.store(opts.threads, std::memory_order_release);
+    for (int t = 0; t < opts.threads; ++t) {
+        workers.emplace_back(workerLoop, t, opts.nodesPerMove);
     }
 
     const auto start = std::chrono::steady_clock::now();
@@ -1028,11 +1018,7 @@ int runDatagen(int argc, char* argv[]) {
             ? static_cast<double>(g_targetPositions - std::min(total, g_targetPositions))
                 / rate / 86400.0
             : 0.0;
-        const MetaCounters meta{
-            resumedMeta.games + g_totalGames.load(std::memory_order_relaxed),
-            resumedMeta.tbAdjudications
-                + g_totalTbAdjudications.load(std::memory_order_relaxed)};
-        saveMeta(metaPath, meta);
+        const MetaCounters meta = saveMeta(metaPath, resumedMeta);
         std::cout << "[datagen] positions " << fmtCount(total)
                   << " (+" << fmtCount(generated) << " run)"
                   << "  games " << fmtCount(meta.games)
@@ -1049,9 +1035,7 @@ int runDatagen(int argc, char* argv[]) {
 
     for (std::thread& t : workers) t.join();
     g_writer.close(opts.sealOnExit);
-    const MetaCounters finalMeta{resumedMeta.games + g_totalGames.load(),
-                                 resumedMeta.tbAdjudications + g_totalTbAdjudications.load()};
-    saveMeta(metaPath, finalMeta);
+    const MetaCounters finalMeta = saveMeta(metaPath, resumedMeta);
     std::cout << "[datagen] stopped. total positions "
               << fmtCount(resumedPositions + g_totalPositions.load())
               << " (+" << fmtCount(g_totalPositions.load()) << " this run)"
