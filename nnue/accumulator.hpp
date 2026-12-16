@@ -35,6 +35,8 @@
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__SSE4_1__)
+#include <smmintrin.h>
 #endif
 
 #include "network.hpp"
@@ -190,6 +192,23 @@ struct alignas(64) Accumulator {
                 q[j] = accum<Add>(q[j], _mm256_srai_epi16(w, 8));
             }
     }
+#else
+    // x +/-= the same tile of an i8 threat row. With intrinsics because GCC
+    // does not vectorise this widening inside the loop over the rows.
+    template<bool Add, int N>
+    __attribute__((always_inline))
+    static inline void applyThreatTile(int16_t (&x)[N], const int8_t* __restrict row) noexcept {
+#if defined(__SSE4_1__)
+        for (int i = 0; i < N; i += 8) {
+            auto* at = reinterpret_cast<__m128i*>(x + i);
+            const __m128i w = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + i)));
+            const __m128i v = _mm_loadu_si128(at);
+            _mm_storeu_si128(at, Add ? _mm_add_epi16(v, w) : _mm_sub_epi16(v, w));
+        }
+#else
+        for (int i = 0; i < N; ++i) x[i] = static_cast<int16_t>(Add ? x[i] + row[i] : x[i] - row[i]);
+#endif
+    }
 #endif
 
     // row += add - sub over rows of i16 piece weights. Any number of rows
@@ -279,13 +298,20 @@ struct alignas(64) Accumulator {
             }
         }
 #else
-        for (int i = 0; i < HIDDEN; ++i) {
-            int x = src[i];
-            for (int k = 0; k < S; ++k) x -= psub[k][i];
-            for (int k = 0; k < A; ++k) x += padd[k][i];
-            for (int k = 0; k < tns; ++k) x -= tsub[k][i];
-            for (int k = 0; k < tna; ++k) x += tadd[k][i];
-            row[i] = static_cast<int16_t>(x);
+        // Tiled like applyRows: the compiler vectorises the loop over a tile,
+        // not the one over the rows.
+        constexpr int TILE = 64;
+        static_assert(HIDDEN % TILE == 0);
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            int16_t x[TILE];
+            for (int i = 0; i < TILE; ++i) x[i] = src[b + i];
+            for (int k = 0; k < S; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - psub[k][b + i]);
+            for (int k = 0; k < A; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + padd[k][b + i]);
+            for (int k = 0; k < tns; ++k) applyThreatTile<false>(x, tsub[k] + b);
+            for (int k = 0; k < tna; ++k) applyThreatTile<true>(x, tadd[k] + b);
+            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
         }
 #endif
     }

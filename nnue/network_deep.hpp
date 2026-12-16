@@ -97,19 +97,12 @@ struct alignas(64) NetworkDeep {
     float   l2w[OUTPUT_BUCKETS][L1_SIZE];
     float   l2b[OUTPUT_BUCKETS];
 
-    // A copy of l1w already widened to i16, filled at load time. Only the path
-    // WITHOUT AVX-VNNI needs it, where the dot product works on i16 lanes:
-    // converting the weights on every evaluation cost one cvtepi8_epi16 per
-    // useful instruction. 512 KiB more for a clean inner loop.
-    // NOT in the file: derived, and rebuilt on every load.
-    alignas(64) int16_t l1w16[OUTPUT_BUCKETS][L1_SIZE][HIDDEN];
-
-    // TRANSPOSED weights for the sparse path (AVX-VNNI only). 85% of l1's input
+    // TRANSPOSED weights for the sparse path. 85% of l1's input
     // is zero, but an output-driven loop multiplies by zero anyway. Driving it
     // from the NON-zero inputs instead needs, for a given group of four inputs,
     // the weights towards all 16 outputs: 16*4 = 64 contiguous bytes. The first
-    // 32 are outputs 0-7 (four weights each), the second 32 are outputs 8-15 --
-    // exactly the two vpdpbusd operands.
+    // 32 are outputs 0-7 (four weights each), the second 32 are outputs 8-15:
+    // the two vpdpbusd operands, or four pmaddwd operands without VNNI.
     //
     // The row index is the group of four in the order the pairwise pass WRITES,
     // which is not l1w's order: packus works per 128-bit lane and swaps the two
@@ -118,7 +111,8 @@ struct alignas(64) NetworkDeep {
     // from the hot loop.
     //
     // Derived, not read from the file. 256 KiB, plus one zero row per bucket
-    // that pads the non-zero list to a multiple of four.
+    // that pads the non-zero list to a multiple of four. Builds without AVX2
+    // fill it in their own layout (see loadFromMemory).
     alignas(64) int8_t l1wT[OUTPUT_BUCKETS][HIDDEN / 4 + 1][L1_SIZE * 4];
 
     // [THREAT_FEATURES][HIDDEN], read at a few scattered rows per move: on huge
@@ -195,11 +189,11 @@ static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, true) == (HIDDEN == 1024 ? 71'
                                   int outputBucket) noexcept;
 
 // Whether the binary has AVX-VNNI (vpdpbusd). Without it forwardSimd takes an
-// exact i16-lane path that costs twice the instructions in l1.
+// exact pmaddwd path that costs more instructions in l1.
 [[nodiscard]] bool hasVnniPath() noexcept;
 
 // Loads a quantised.bin in any layout above, and builds the derived tables
-// (l1w16, l1wT). False if the size or the padding is wrong, or out of memory.
+// (l1wT). False if the size or the padding is wrong, or out of memory.
 [[nodiscard]] bool loadFromFile(const char* path, NetworkDeep& net) noexcept;
 [[nodiscard]] bool loadFromMemory(const unsigned char* data, size_t size,
                                   NetworkDeep& net) noexcept;
