@@ -38,18 +38,15 @@ constexpr std::array<uint8_t, 64> CASTLING_KEEP = [] {
 }();
 
 // BEYOND_BY_SQ[b][a]: the squares past b on the line from a through b, 0 when
-// the two are not aligned. Indexed by b first so emitThreatDeltas walks a
-// single 512-byte slice for fixed sq instead of striding 512 bytes per slider.
+// the two are not aligned: what b, as the only blocker, takes off a's rays.
+// Indexed by b first so emitThreatDeltas walks a single 512-byte slice for
+// fixed sq instead of striding 512 bytes per slider.
 constexpr std::array<std::array<uint64_t, 64>, 64> BEYOND_BY_SQ = [] {
     std::array<std::array<uint64_t, 64>, 64> lut{};
     for (int a = 0; a < 64; ++a)
-        for (int b = 0; b < 64; ++b) {
-            const int df = chess::file(b) - chess::file(a), dr = chess::rank(b) - chess::rank(a);
-            if (a == b || (df != 0 && dr != 0 && df != dr && df != -dr)) continue;
-            const int sf = (df > 0) - (df < 0), sr = (dr > 0) - (dr < 0);
-            for (int f = chess::file(b) + sf, r = chess::rank(b) + sr; f >= 0 && f < 8 && r >= 0 && r < 8; f += sf, r += sr)
-                lut[b][a] |= 1ULL << (r * 8 + f);
-        }
+        for (int b = 0; b < 64; ++b)
+            for (const auto dirs : {pieces::ROOK_DIRS, pieces::BISHOP_DIRS})
+                lut[b][a] |= pieces::slidingAttacks(a, 0ULL, dirs) & ~pieces::slidingAttacks(a, 1ULL << b, dirs);
     return lut;
 }();
 
