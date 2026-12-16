@@ -43,7 +43,8 @@ inline constexpr int8_t KING_OFFSET[8][2]   = { {1,1},{1,0},{1,-1},{0,-1},{-1,-1
 inline constexpr int8_t ROOK_DIRS[4][2]     = {{0, -1}, {0, 1}, {1, 0}, {-1, 0}};
 inline constexpr int8_t BISHOP_DIRS[4][2]   = {{1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
 
-// Compile-time LUT factories: fill a [64] or a [side][64] table (side 0 = white).
+// Compile-time LUT factories: fill a [64] table, or a [side][64] one from each
+// side's forward rank step (side 0 = white, -1).
 template<typename Gen>
 constexpr std::array<uint64_t, 64> squareTable(Gen gen) noexcept {
     std::array<uint64_t, 64> t{};
@@ -54,7 +55,7 @@ template<typename Gen>
 constexpr std::array<std::array<uint64_t, 64>, 2> sideSquareTable(Gen gen) noexcept {
     std::array<std::array<uint64_t, 64>, 2> t{};
     for (int side = 0; side < 2; ++side)
-        for (int sq = 0; sq < 64; ++sq) t[side][sq] = gen(sq, side == 0);
+        for (int sq = 0; sq < 64; ++sq) t[side][sq] = gen(sq, static_cast<int8_t>(side == 0 ? -1 : 1));
     return t;
 }
 
@@ -161,22 +162,14 @@ constexpr uint64_t stepAttacks(int sq, const int8_t (&offsets)[N][2]) noexcept {
     }
     return a;
 }
-constexpr uint64_t pawnAttacks(int sq, bool isWhite) noexcept {
-    const int8_t dr = isWhite ? -1 : 1;
-    return stepAttacks(sq, {{-1, dr}, {1, dr}});
-}
-constexpr uint64_t pawnSinglePush(int sq, bool isWhite) noexcept {
-    return stepAttacks(sq, {{0, static_cast<int8_t>(isWhite ? -1 : 1)}});
-}
-constexpr uint64_t pawnDoublePush(int sq, bool isWhite) noexcept {
-    return chess::rank(sq) == (isWhite ? 6 : 1) ? stepAttacks(sq, {{0, static_cast<int8_t>(isWhite ? -2 : 2)}}) : 0ULL;
-}
 
 // PAWN_ATTACKS[side][sq]: squares a pawn of `side` on sq attacks. The pawns of
 // `side` that attack sq are the ones on PAWN_ATTACKS[side ^ 1][sq].
-inline constexpr auto PAWN_ATTACKS             = sideSquareTable(pawnAttacks);
-inline constexpr auto PAWN_SINGLE_PUSH_TARGETS = sideSquareTable(pawnSinglePush);
-inline constexpr auto PAWN_DOUBLE_PUSH_TARGETS = sideSquareTable(pawnDoublePush);
+inline constexpr auto PAWN_ATTACKS = sideSquareTable([](int sq, int8_t dr) { return stepAttacks(sq, {{-1, dr}, {1, dr}}); });
+inline constexpr auto PAWN_SINGLE_PUSH_TARGETS = sideSquareTable([](int sq, int8_t dr) { return stepAttacks(sq, {{0, dr}}); });
+inline constexpr auto PAWN_DOUBLE_PUSH_TARGETS = sideSquareTable([](int sq, int8_t dr) {
+    return chess::rank(sq) == (dr < 0 ? 6 : 1) ? stepAttacks(sq, {{0, static_cast<int8_t>(2 * dr)}}) : 0ULL;
+});
 inline constexpr std::array<uint64_t, 64> KNIGHT_ATTACKS = squareTable([](int sq) { return stepAttacks(sq, KNIGHT_OFFSET); });
 inline constexpr std::array<uint64_t, 64> KING_ATTACKS   = squareTable([](int sq) { return stepAttacks(sq, KING_OFFSET); });
 

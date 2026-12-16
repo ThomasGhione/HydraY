@@ -24,7 +24,6 @@
 #include <cstdlib>
 #include <string_view>
 #include <cstddef>
-#include <cstdint>
 #include <format>
 #include <iostream>
 #include <memory>
