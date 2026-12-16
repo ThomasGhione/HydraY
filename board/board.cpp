@@ -50,9 +50,7 @@ void Board::copyFromBoard(const Board& other) noexcept {
 
     chessboard = other.chessboard;
     state = other.state;
-    if (state.historySize > 0) {
-        std::memcpy(repetitionHistory.data(), other.repetitionHistory.data(), state.historySize * sizeof(uint64_t));
-    }
+    std::memcpy(repetitionHistory.data(), other.repetitionHistory.data(), state.historySize * sizeof(uint64_t));
 
     occupancy = other.occupancy;
     // Only the current position's frame: this board's line starts there.

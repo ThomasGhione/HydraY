@@ -53,10 +53,8 @@ constexpr std::array<uint64_t, 64> squareTable(Gen gen) noexcept {
 template<typename Gen>
 constexpr std::array<std::array<uint64_t, 64>, 2> sideSquareTable(Gen gen) noexcept {
     std::array<std::array<uint64_t, 64>, 2> t{};
-    for (int sq = 0; sq < 64; ++sq) {
-        t[0][sq] = gen(sq, true);
-        t[1][sq] = gen(sq, false);
-    }
+    for (int side = 0; side < 2; ++side)
+        for (int sq = 0; sq < 64; ++sq) t[side][sq] = gen(sq, side == 0);
     return t;
 }
 

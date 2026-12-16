@@ -59,8 +59,7 @@ int runBenchCommand(int argc, char* argv[]) {
 
     // Threads stays at 1 and Hash at its default: Lazy SMP is not reproducible.
     Engine engine;
-    time::Limits limits;
-    limits.maxDepth = depth;
+    const time::Limits limits{.maxDepth = depth};
 
     uint64_t totalNodes = 0;
     std::chrono::steady_clock::duration elapsed{};
