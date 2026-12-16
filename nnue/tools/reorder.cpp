@@ -239,20 +239,13 @@ int main(int argc, char** argv) {
     // --- write, in the layout of the source file ---
     std::FILE* f = std::fopen(argv[3], "wb");
     if (f == nullptr) { std::fprintf(stderr, "cannot write %s\n", argv[3]); return 1; }
-    const auto wr = [&](const void* p, size_t n) { return std::fwrite(p, 1, n, f) == n; };
-    const int repeat = OUTPUT_BUCKETS / net->fileBuckets;
-    const auto heads = [&](const auto& field) {
-        bool good = true;
-        for (int b = 0; b < net->fileBuckets && good; ++b) good = wr(&field[b * repeat], sizeof(field[0]));
-        return good;
-    };
-    bool ok = wr(out->l0w, sizeof(out->l0w)) && wr(out->l0b, sizeof(out->l0b))
-           && heads(out->l1w) && heads(out->l1b) && heads(out->l2w) && heads(out->l2b);
-    if (ok && net->fileThreats) ok = wr(outL0t.data(), THREAT_BYTES);
+    bool ok = true;
+    const auto wr = [&](const void* p, size_t n, int = 1) { ok = ok && std::fwrite(p, 1, n, f) == n; };
+    forEachFileBlock(std::as_const(*out), net->fileBuckets, wr);
+    if (net->fileThreats) wr(outL0t.data(), THREAT_BYTES);
     const size_t padBytes = fileBytes(net->fileBuckets, net->fileThreats)
                           - payloadBytes(net->fileBuckets, net->fileThreats);
-    static const char kTag[] = "bullet";
-    for (size_t i = 0; i < padBytes && ok; ++i) ok = std::fputc(kTag[i % 6], f) != EOF;
+    for (size_t i = 0; i < padBytes && ok; ++i) ok = std::fputc(PAD_TAG[i % 6], f) != EOF;
     std::fclose(f);
     if (!ok) { std::fprintf(stderr, "incomplete write\n"); return 1; }
 

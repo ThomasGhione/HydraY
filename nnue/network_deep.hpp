@@ -154,7 +154,9 @@ inline constexpr size_t THREAT_BYTES = static_cast<size_t>(THREAT_FEATURES) * HI
          + ob * sizeof(float)
          + (threats ? THREAT_BYTES : 0);
 }
-// bullet pads the payload to 64 B, and adds nothing when it is already a multiple.
+// bullet pads the payload to 64 B with PAD_TAG repeated, and adds nothing when
+// it is already a multiple.
+inline constexpr char PAD_TAG[] = "bullet";
 [[nodiscard]] constexpr size_t fileBytes(int buckets, bool threats) noexcept {
     return (payloadBytes(buckets, threats) + 63) / 64 * 64;
 }
@@ -168,6 +170,19 @@ struct FileLayout {
         for (const bool threats : {true, false})
             if (size == fileBytes(buckets, threats)) return {buckets, threats};
     return {};
+}
+// Calls f(address, bytes, copies) on the file's blocks in order, the threat
+// block excepted. A legacy file's head b goes to buckets [b*copies, (b+1)*copies),
+// consecutive in memory.
+template<typename Net, typename F>
+void forEachFileBlock(Net& net, int buckets, F&& f) {
+    f(net.l0w, sizeof(net.l0w), 1);
+    f(net.l0b, sizeof(net.l0b), 1);
+    const int repeat = OUTPUT_BUCKETS / buckets;
+    const auto heads = [&](auto& field) {
+        for (int b = 0; b < buckets; ++b) f(&field[b * repeat], sizeof(field[0]), repeat);
+    };
+    heads(net.l1w), heads(net.l1b), heads(net.l2w), heads(net.l2b);
 }
 static_assert(payloadBytes(OUTPUT_BUCKETS, false) == 4'918'848, "layout changed: update sanity_deep.rs");
 static_assert(payloadBytes(LEGACY_OUTPUT_BUCKETS, false) == 4'819'488, "legacy layout changed");

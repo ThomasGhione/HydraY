@@ -393,34 +393,19 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
     // drifted, and it is better to find out here than as a net that plays badly
     // for no apparent reason.
     const size_t payload = payloadBytes(buckets, threats);
-    static const char kTag[] = "bullet";
     for (size_t i = payload; i < size; ++i) {
-        if (data[i] != static_cast<unsigned char>(kTag[(i - payload) % 6])) return false;
+        if (data[i] != static_cast<unsigned char>(PAD_TAG[(i - payload) % 6])) return false;
     }
 
     // Fields are read in order: the struct matches the file's layout, but a
     // single bulk copy is NOT possible, because struct alignment can insert
     // padding between blocks that the file does not have.
     size_t off = 0;
-    const auto rd = [&](void* dst, size_t bytes) noexcept {
-        std::memcpy(dst, data + off, bytes);
+    const auto rd = [&](void* dst, size_t bytes, int copies = 1) noexcept {
+        for (int c = 0; c < copies; ++c) std::memcpy(static_cast<char*>(dst) + c * bytes, data + off, bytes);
         off += bytes;
     };
-    rd(net.l0w, sizeof(net.l0w));
-    rd(net.l0b, sizeof(net.l0b));
-    // A legacy file's head b fills buckets [b*repeat, (b+1)*repeat).
-    const int repeat = OUTPUT_BUCKETS / buckets;
-    const auto heads = [&](auto& field) noexcept {
-        for (int b = 0; b < buckets; ++b) {
-            rd(&field[b * repeat], sizeof(field[0]));
-            for (int r = 1; r < repeat; ++r)
-                std::memcpy(&field[b * repeat + r], &field[b * repeat], sizeof(field[0]));
-        }
-    };
-    heads(net.l1w);
-    heads(net.l1b);
-    heads(net.l2w);
-    heads(net.l2b);
+    forEachFileBlock(net, buckets, rd);
     net.fileBuckets = buckets;
     net.fileThreats = threats;
     net.l0t = allocateHugePages<int8_t>(THREAT_BYTES);
