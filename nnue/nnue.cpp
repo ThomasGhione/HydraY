@@ -75,7 +75,7 @@ double measureScale() {
     return netSum > 0 ? static_cast<double>(refSum) / static_cast<double>(netSum) : 1.0;
 }
 
-// Loads a net into an owned NetworkDeep (l1w16 and l1wT are derived, so a blob
+// Loads a net into an owned NetworkDeep (l1wT is derived, so a blob
 // cannot be used in place), makes it active and normalises it. bullet's format
 // has no header: the exact size, padding included, is the first sanity check,
 // and loadFromMemory makes it.

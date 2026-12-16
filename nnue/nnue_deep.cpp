@@ -102,7 +102,7 @@ int32_t forwardScalar(const NetworkDeep& net,
 //   - AVX2 `madd_epi16`: accumulates in i32, 16 per instruction.
 // The first is twice as fast but needs a CPU that supports it, hence the
 // fallback and the requirement that the two paths be checked against each
-// other.
+// other. Both visit only the non-zero groups of inputs.
 // ---------------------------------------------------------------------------
 
 #if defined(__AVX2__)
@@ -112,19 +112,6 @@ namespace {
 
 inline __m256i loadAcc(const int16_t* acc, int j) noexcept {
     return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(acc + j));
-}
-
-// 32 i16 accumulators -> 32 pairwise values in [0, QA], in i16 lanes.
-[[maybe_unused]] inline __m256i pairwiseBlock(const int16_t* acc, int j) noexcept {
-    const __m256i zero = _mm256_setzero_si256();
-    const __m256i qa   = _mm256_set1_epi16(static_cast<int16_t>(QA));
-    const __m256i lo = loadAcc(acc, j);
-    const __m256i hi = loadAcc(acc, j + PAIRWISE_OUT);
-    const __m256i a  = _mm256_min_epi16(_mm256_max_epi16(lo, zero), qa);
-    const __m256i b  = _mm256_min_epi16(_mm256_max_epi16(hi, zero), qa);
-    const __m256i p  = _mm256_mullo_epi16(a, b);              // <= 65025, exact in u16
-    const __m256i m  = _mm256_mulhi_epu16(p, _mm256_set1_epi16(static_cast<int16_t>(32897)));
-    return _mm256_srli_epi16(m, 7);                            // == p / 255
 }
 
 // For every 8-bit mask, the positions of the set bits. Turns a movemask result
@@ -142,20 +129,7 @@ struct NnzTable {
         }
     }
 };
-[[maybe_unused]] inline constexpr NnzTable NNZ{};
-
-#if !defined(__AVXVNNI__)
-// Four accumulators -> four integers in one go. Only the i16-lane path needs
-// it: the sparse path already gets its outputs separated per lane and has
-// nothing to reduce.
-// The summation order differs from a linear reduction, but these are integers:
-// exact and associative, so the result is identical.
-inline void reduce4(__m256i a0, __m256i a1, __m256i a2, __m256i a3, int32_t* out) noexcept {
-    const __m256i s = _mm256_hadd_epi32(_mm256_hadd_epi32(a0, a1), _mm256_hadd_epi32(a2, a3));
-    _mm_store_si128(reinterpret_cast<__m128i*>(out),
-                    _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1)));
-}
-#endif
+inline constexpr NnzTable NNZ{};
 
 // SCReLU + l2w elementwise products over all L1_SIZE outputs, then exact
 // sequential summation in order 0..L1_SIZE-1 so the result stays bit-identical
@@ -196,7 +170,7 @@ int32_t forwardSse(const NetworkDeep& net, const int16_t* accStm, const int16_t*
     const __m128i zero = _mm_setzero_si128();
     const __m128i qa   = _mm_set1_epi16(static_cast<int16_t>(QA));
     const __m128i div  = _mm_set1_epi16(static_cast<int16_t>(32897));
-    // 8 pairwise values in i16 lanes, as pairwiseBlock computes them.
+    // 8 pairwise values in i16 lanes: clamp, multiply, divide by QA.
     const auto block = [&](const int16_t* acc, int j) noexcept {
         const auto clamped = [&](int at) noexcept {
             const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(acc + at));
@@ -271,7 +245,6 @@ int32_t forwardSimd(const NetworkDeep& net,
 #else
     alignas(32) int32_t sums[L1_SIZE];
 
-#if defined(__AVXVNNI__)
     // Pairwise: clamp via packus, product on u16 lanes.
     //
     // packus_epi16 saturates UNSIGNED, which is exactly clamp(x, 0, 255) -- the
@@ -378,6 +351,7 @@ int32_t forwardSimd(const NetworkDeep& net,
         }
     }
 
+#if defined(__AVXVNNI__)
     // Input-driven dot product. By broadcasting the four bytes across every
     // lane, vpdpbusd's lane `o` already accumulates output `o`'s dot product:
     // no horizontal reductions at the end.
@@ -425,41 +399,30 @@ int32_t forwardSimd(const NetworkDeep& net,
         _mm256_store_si256(reinterpret_cast<__m256i*>(sums), lo);
         _mm256_store_si256(reinterpret_cast<__m256i*>(sums + 8), hi);
     }
-    static_assert(L1_SIZE == 16, "the sparse path keeps two accumulators of eight lanes");
 #else
-    // Without VNNI: i16 lanes, with the weights already widened at load time
-    // (see l1w16 in loadFromMemory) to drop a cvtepi8_epi16 from the inner loop.
-    // Here the loop stays output-driven: without vpdpbusd a four-byte group
-    // cannot be broadcast across the lanes, and sparsity on i16 lanes would not
-    // repay the cost of finding the non-zeros.
-    //
-    // Eight rows per group, each with its own accumulator: the dot product has
-    // ~5 cycles of latency, and with few accumulators the iterations form
-    // dependent chains that wait on latency instead of using throughput. Eight
-    // is the useful maximum: at sixteen, the accumulators plus `h` no longer fit
-    // in the sixteen ymm registers.
-    constexpr int GROUP = 8;
-    static_assert(L1_SIZE % GROUP == 0, "the loop handles GROUP outputs at a time");
-    alignas(32) int16_t h16[HIDDEN];
-    for (int j = 0; j < PAIRWISE_OUT; j += 16) {
-        _mm256_store_si256(reinterpret_cast<__m256i*>(h16 + j), pairwiseBlock(accStm, j));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(h16 + PAIRWISE_OUT + j), pairwiseBlock(accNtm, j));
-    }
-
-    for (int o = 0; o < L1_SIZE; o += GROUP) {
-        __m256i a[GROUP];
-        for (int g = 0; g < GROUP; ++g) a[g] = _mm256_setzero_si256();
-        for (int i = 0; i < HIDDEN; i += 16) {
-            const __m256i h = _mm256_load_si256(reinterpret_cast<const __m256i*>(h16 + i));
-            for (int g = 0; g < GROUP; ++g) {
-                const int16_t* row = net.l1w16[outputBucket][o + g];
-                a[g] = _mm256_add_epi32(a[g], _mm256_madd_epi16(h,
-                        _mm256_load_si256(reinterpret_cast<const __m256i*>(row + i))));
+    // Without VNNI the same groups go through pmaddwd, which is exact where
+    // maddubs would saturate: the four inputs as i16 in every 64-bit lane, the
+    // weights of four outputs widened beside them. A lane then holds half of an
+    // output's sum, and hadd joins the halves at the end.
+    {
+        __m256i q[4] = {_mm256_setzero_si256(), _mm256_setzero_si256(),
+                        _mm256_setzero_si256(), _mm256_setzero_si256()};
+        for (int n = 0; n < count; ++n) {
+            const uint32_t j = nnz[n];
+            const __m256i in = _mm256_broadcastq_epi64(
+                _mm_cvtepu8_epi16(_mm_cvtsi32_si128(static_cast<int>(h32[j]))));
+            const int8_t* w = net.l1wT[outputBucket][j];
+            for (int k = 0; k < 4; ++k) {
+                const __m128i four = _mm_load_si128(reinterpret_cast<const __m128i*>(w + 16 * k));
+                q[k] = _mm256_add_epi32(q[k], _mm256_madd_epi16(in, _mm256_cvtepi8_epi16(four)));
             }
         }
-        for (int g = 0; g < GROUP; g += 4) reduce4(a[g], a[g + 1], a[g + 2], a[g + 3], sums + o + g);
+        for (int half = 0; half < 2; ++half)
+            _mm256_store_si256(reinterpret_cast<__m256i*>(sums + 8 * half),
+                _mm256_permute4x64_epi64(_mm256_hadd_epi32(q[2 * half], q[2 * half + 1]), 0xD8));
     }
 #endif
+    static_assert(L1_SIZE == 16, "the sparse path works on two halves of eight outputs");
 
     return activateAndOutput(sums, net, outputBucket);
 #endif
@@ -524,11 +487,6 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
 #endif
 
     // Derived, not read from the file.
-    for (int b = 0; b < OUTPUT_BUCKETS; ++b)
-        for (int o = 0; o < L1_SIZE; ++o)
-            for (int i = 0; i < HIDDEN; ++i)
-                net.l1w16[b][o][i] = net.l1w[b][o][i];
-
 #if !defined(__AVX2__)
     // l1wT as forwardSse reads it: for each group of four inputs, two tables of
     // 16 outputs x 2 weights, one per pair of inputs.
