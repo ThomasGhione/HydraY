@@ -43,8 +43,7 @@ void testQuiescenceScoresThreefoldAsDrawBeforeStaticEval() {
     assert(NNUE::evaluate(board) > 0);
 
     TT tt;
-    engine::SearchRuntime runtime{};
-    runtime.transpositionTable = &tt;
+    engine::SearchRuntime runtime{.transpositionTable = &tt};
     const int32_t qScore = engine::Searcher::quiescenceSearch(board, runtime, engine::NEG_INF, engine::POS_INF, 0);
 
     assert(qScore < 0);
@@ -53,8 +52,7 @@ void testQuiescenceScoresThreefoldAsDrawBeforeStaticEval() {
 void testRootDrawTerminalDoesNotSearchFallbackMove() {
     chess::Board board("k7/8/8/8/8/8/8/KB6 w - - 0 1");
     TT tt;
-    engine::SearchRuntime runtime{};
-    runtime.transpositionTable = &tt;
+    engine::SearchRuntime runtime{.transpositionTable = &tt};
 
     assert(board.hasInsufficientMaterialDraw());
     const chess::Move bestMove = engine::Searcher::searchBestMove(board, runtime, 4);

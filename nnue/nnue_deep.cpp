@@ -384,9 +384,7 @@ int32_t forwardSimd(const NetworkDeep& net,
 }
 
 bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) noexcept {
-    const FileLayout layout = layoutForFileSize(size);
-    const int buckets = layout.buckets;
-    const bool threats = layout.threats;
+    const auto [buckets, threats] = layoutForFileSize(size);
     if (buckets == 0) return false;
 
     // The tail is "bullet" repeated: anything else means the layout has

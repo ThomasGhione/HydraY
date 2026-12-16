@@ -30,12 +30,10 @@
 
 namespace engine {
 
+// The network must be active before construction: the board fills its
+// accumulator when it is built.
 class Engine final {
 public:
-    // The network must be active before construction: the board fills its
-    // accumulator when it is built.
-    Engine() { bindSearchRuntime(); }
-
     void reset() noexcept;
     // Clears the stop flags and any stale ponderhit. The UCI reader thread calls
     // it before starting the search thread, so a `stop` right after `go` is kept.
@@ -44,7 +42,7 @@ public:
     void stop() noexcept { stopSearchRequested.store(true, std::memory_order_release); }
 
     chess::Board board;
-    SearchRuntime searchRuntime{};
+    SearchRuntime searchRuntime = boundRuntime(1);
     // UCI `Threads`; survives reset().
     int requestedThreads = 1;
     syzygy::SyzygyProber syzygyProber;
@@ -55,7 +53,11 @@ private:
     std::atomic<bool> stopSearchRequested {false};
     std::atomic<bool> searchInterrupted {false};
 
-    void bindSearchRuntime() noexcept;
+    // A fresh runtime on this engine's TT, stop flags and tables.
+    SearchRuntime boundRuntime(int threads) noexcept {
+        return {.maxThreads = threads, .transpositionTable = &tt, .stopSearchRequested = &stopSearchRequested,
+                .searchInterrupted = &searchInterrupted, .syzygyProber = &syzygyProber};
+    }
 };
 
 } // namespace engine

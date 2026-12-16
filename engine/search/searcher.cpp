@@ -209,16 +209,12 @@ inline bool enterNode(Board& b, SearchRuntime& runtime, int ply, int32_t& outSco
 // its histories keep learning. searchBestMove is single-entrant (UCI joins one
 // search before starting the next), so the statics are safe.
 struct HelperSlot {
-    SearchRuntime runtime; // defaults are helper-correct: one thread, no info lines, no clock
+    // The other defaults are helper-correct: one thread, no info lines, no clock.
+    SearchRuntime runtime{.isHelper = true, .searchInterrupted = &interrupted};
     Board board;
     std::atomic<bool> interrupted{false};
     // This helper's root result for the vote; cleared at every search start.
     IterativeSearchResult result{};
-
-    HelperSlot() noexcept {
-        runtime.searchInterrupted = &interrupted;
-        runtime.isHelper = true;
-    }
 };
 
 std::vector<std::unique_ptr<HelperSlot>> helperSlots;

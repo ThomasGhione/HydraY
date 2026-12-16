@@ -109,12 +109,9 @@ inline constexpr Table TABLE = [] {
     int pairIdx = 0;
     for (int a = 0; a < 12; ++a)
         for (int v = 0; v < 12; ++v) {
-            if (!pairIsFeature(a, v)) {
-                t.pairBase[a][v] = INVALID_PAIR_BASE;
-                continue;
-            }
-            const uint16_t base = static_cast<uint16_t>(pairIdx * 64);
-            t.pairBase[a][v] = base;
+            const bool valid = pairIsFeature(a, v);
+            const uint16_t base = t.pairBase[a][v] = valid ? static_cast<uint16_t>(pairIdx * 64) : INVALID_PAIR_BASE;
+            if (!valid) continue;
             for (int from = 0; from < 64; ++from) {
                 const uint64_t mask = targets(a, v, from);
                 t.entries[base + from] = {mask, static_cast<uint32_t>(t.total)};
@@ -161,13 +158,11 @@ inline constexpr std::array<std::array<uint32_t, 16>, 16> BOTH_PAIR_BASE = [] {
     std::array<std::array<uint32_t, 16>, 16> b{};
     for (int a = 0; a < 16; ++a)
         for (int v = 0; v < 16; ++v) {
-            if ((a & 0x7) < 1 || (a & 0x7) > 6 || (v & 0x7) < 1 || (v & 0x7) > 6) {
-                b[a][v] = threats::INVALID_PAIR_BASE | (static_cast<uint32_t>(threats::INVALID_PAIR_BASE) << 16);
-                continue;
-            }
-            const uint32_t b0 = threats::TABLE.pairBase[REL_PIECE[0][a]][REL_PIECE[0][v]];
-            const uint32_t b1 = threats::TABLE.pairBase[REL_PIECE[1][a]][REL_PIECE[1][v]];
-            b[a][v] = b0 | (b1 << 16);
+            const bool pieces = (a & 0x7) >= 1 && (a & 0x7) <= 6 && (v & 0x7) >= 1 && (v & 0x7) <= 6;
+            const auto base = [&](int p) -> uint32_t {
+                return pieces ? threats::TABLE.pairBase[REL_PIECE[p][a]][REL_PIECE[p][v]] : threats::INVALID_PAIR_BASE;
+            };
+            b[a][v] = base(0) | (base(1) << 16);
         }
     return b;
 }();

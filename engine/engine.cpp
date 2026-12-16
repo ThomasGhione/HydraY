@@ -23,20 +23,11 @@
 
 namespace engine {
 
-void Engine::bindSearchRuntime() noexcept {
-    searchRuntime.transpositionTable = &tt;
-    searchRuntime.stopSearchRequested = &stopSearchRequested;
-    searchRuntime.searchInterrupted = &searchInterrupted;
-    searchRuntime.syzygyProber = &syzygyProber;
-}
-
 void Engine::reset() noexcept {
     // A watchdog still running from an aborted search would stop the next one.
     timeManager.stop();
     board = chess::Board();
-    searchRuntime = SearchRuntime{};
-    searchRuntime.maxThreads = requestedThreads;
-    bindSearchRuntime();
+    searchRuntime = boundRuntime(requestedThreads);
     Searcher::clearHelperHistories();
     tt.clear();
 }

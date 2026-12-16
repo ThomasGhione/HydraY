@@ -86,7 +86,7 @@ struct SearchRuntime {
     bool                      tbOffScoresInTT        = false;
     // Not empty at a tablebase-drawn root: the drawing moves, the only ones the
     // root searches (searchBestMove fills it, the tables are off meanwhile).
-    MoveList                  tbDrawMoves;
+    MoveList                  tbDrawMoves {};
 
     [[nodiscard]] inline bool shouldAbort() const noexcept {
         return stopSearchRequested != nullptr

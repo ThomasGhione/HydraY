@@ -364,17 +364,14 @@ ShardWriter g_writer;
 
 // Everything one worker owns.
 struct WorkerContext {
-    engine::SearchRuntime runtime;
+    // The node cap reports a truncated iteration through `interrupted`.
+    engine::SearchRuntime runtime{.transpositionTable = &tt, .stopSearchRequested = &g_stop,
+                                  .searchInterrupted = &interrupted};
     TT tt;
     std::atomic<bool> interrupted{false};
     std::mt19937_64 rng;
 
-    explicit WorkerContext(uint64_t seed) : rng(seed) {
-        runtime.transpositionTable = &tt;
-        // The node cap reports a truncated iteration through this flag.
-        runtime.searchInterrupted = &interrupted;
-        runtime.stopSearchRequested = &g_stop;
-    }
+    explicit WorkerContext(uint64_t seed) : rng(seed) {}
 };
 
 // A random legal position of ENDGAME_SEED_MIN_MEN..MAX_MEN men, or "" when
