@@ -20,9 +20,9 @@ Pick the first line that describes your CPU:
 | `x86-64-v2` | SSE4.2 + POPCNT, for older CPUs | 0.64 |
 
 Speed is nodes per second relative to `x86-64-v3` on one Intel performance core
-(bench 12); the `x86-64-v2` binaries of 5.0.x are much slower, at 0.15. All four
-search the same tree: a fixed-depth search visits the same nodes on every
-build.
+(bench 12); the `x86-64-v2` binaries of 5.0.0 and 5.0.1 are much slower, at
+0.15. All four search the same tree: a fixed-depth search visits the same nodes
+on every build.
 
 ## Building
 
