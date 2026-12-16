@@ -246,7 +246,7 @@ std::string buildPv(Board board, const TT& tt, Move move) noexcept {
         move = tt.probeDecodedMove(board.getHash());
         if (!chess::isValidSquare(move.from)) break;
         const MoveList legal = MoveGenerator::generateLegalMoves(board);
-        if (std::find(legal.begin(), legal.end(), move) == legal.end()) break;
+        if (!std::ranges::contains(legal, move)) break;
         pv += ' ' + move.toUCIString();
     }
     return pv;
@@ -912,16 +912,14 @@ Move getBestMove(Board& rootBoard, const MoveList& moves, SearchRuntime& runtime
 
 IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& runtime,
                                             int startDepth, int targetDepth) noexcept {
-    IterativeSearchResult result;
     if constexpr (kSearchStats) gSearchStats = SearchStats{};
     rootBoard.setWeightPrefetch(Board::onEfficiencyCore());
     const int firstDepth = std::max(1, startDepth);
     const int maxDepth = std::max(firstDepth, targetDepth);
 
     if (const int32_t score = missingKingScore(rootBoard, 0); score != 0) {
-        result.terminalRoot = result.completedAnyDepth = true;
-        result.bestScore = runtime.eval = score;
-        return result;
+        runtime.eval = score;
+        return {.completedAnyDepth = true, .terminalRoot = true, .bestScore = score};
     }
 
     // A dead position (insufficient material) is over whatever is played: any
@@ -930,17 +928,14 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
     // draw, and the first generated move can lose a piece.
     if (rootBoard.hasInsufficientMaterialDraw()) {
         const MoveList drawMoves = MoveGenerator::generateLegalMoves(rootBoard);
-        result.terminalRoot = result.completedAnyDepth = true;
-        result.bestScore = runtime.eval = 0;
-        result.bestMove = drawMoves.is_empty() ? Move{} : drawMoves[0];
-        return result;
+        runtime.eval = 0;
+        return {.completedAnyDepth = true, .terminalRoot = true, .bestMove = drawMoves.is_empty() ? Move{} : drawMoves[0]};
     }
 
     MoveList moves = MoveGenerator::generateLegalMoves(rootBoard);
     if (moves.is_empty()) {
         // Checkmated (side to move, negamax) or stalemated.
-        result.bestScore = runtime.eval = rootBoard.inCheck(rootBoard.getActiveColor()) ? -MATE_VALUE : 0;
-        return result;
+        return {.bestScore = runtime.eval = rootBoard.inCheck(rootBoard.getActiveColor()) ? -MATE_VALUE : 0};
     }
 
     // A root in TB range plays the best DTZ move without a search: the tables
@@ -951,16 +946,14 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         const auto tbMoves = runtime.syzygyProber->probeRoot(rootBoard);
         const auto tbBest = std::ranges::max_element(tbMoves, {}, &syzygy::RootMove::tbRank);
         // Played only if it is in our own legal-move list, an encoding check.
-        if (tbBest != tbMoves.end() && std::find(moves.begin(), moves.end(), tbBest->move) != moves.end()) {
+        if (tbBest != tbMoves.end() && std::ranges::contains(moves, tbBest->move)) {
             const int32_t tbScore = syzygy::SyzygyProber::wdlToScore(
                 tbBest->tbRank > 0 ? syzygy::WDL::Win : tbBest->tbRank < 0 ? syzygy::WDL::Loss : syzygy::WDL::Draw, 0);
-            result.completedAnyDepth = result.tablebaseRoot = true;
-            result.bestMove = tbBest->move;
-            result.bestScore = runtime.eval = tbScore;
+            runtime.eval = tbScore;
             if (runtime.emitUciInfo) {
                 uci::emit(std::format("info depth 1 score cp {} tbrank {} pv {}\n", tbScore, tbBest->tbRank, tbBest->move.toUCIString()));
             }
-            return result;
+            return {.completedAnyDepth = true, .tablebaseRoot = true, .bestMove = tbBest->move, .bestScore = tbScore};
         }
     }
 
@@ -969,12 +962,11 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
     const bool tbDrawnRoot = !runtime.tbDrawMoves.is_empty();
     if (tbDrawnRoot) {
         MoveList kept;
-        for (const Move& m : moves) {
-            if (std::find(runtime.tbDrawMoves.begin(), runtime.tbDrawMoves.end(), m) != runtime.tbDrawMoves.end()) kept.emplace_back(m);
-        }
+        for (const Move& m : moves) if (std::ranges::contains(runtime.tbDrawMoves, m)) kept.emplace_back(m);
         if (!kept.is_empty()) moves = kept;
     }
 
+    IterativeSearchResult result;
     Move bestMove = moves[0];
     int32_t prevScore = 0;
     int32_t prevPrevScore = 0;
@@ -994,10 +986,8 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         }
 
         runtime.depth = currentDepth;
-        if (result.completedAnyDepth) {
-            const auto it = std::find(moves.begin(), moves.end(), bestMove);
-            if (it != moves.end()) std::rotate(moves.begin(), it, it + 1);
-        }
+        // Before depth 1 bestMove is moves[0]: the rotation is then a no-op.
+        if (const auto it = std::ranges::find(moves, bestMove); it != moves.end()) std::rotate(moves.begin(), it, it + 1);
         runtime.clearInterrupted();
 
         int32_t iterationAlpha = NEG_INF;
@@ -1050,10 +1040,8 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         prevScore = runtime.eval;
         bestMove = candidate;
 
-        result.completedAnyDepth = true;
-        result.completedDepth = currentDepth;
-        result.bestMove = bestMove;
-        result.bestScore = tbDrawnRoot ? 0 : runtime.eval;
+        result = {.completedAnyDepth = true, .completedDepth = currentDepth, .bestMove = bestMove,
+                  .bestScore = tbDrawnRoot ? 0 : runtime.eval};
         runtime.transpositionTable->store(rootBoard.getHash(), currentDepth, scoreToTT(runtime.eval, 0),
                                           static_cast<uint8_t>(determineFlag(runtime.eval, iterationAlpha, iterationBeta)),
                                           TT::Entry::encodeMove(bestMove));
@@ -1070,12 +1058,8 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         runtime.depth = 1;
         const Move depthOneMove = getBestMove(rootBoard, moves, runtime);
         runtime.stopSearchRequested = stopRequest;
-        if (!runtime.isInterrupted()) {
-            result.completedAnyDepth = true;
-            result.completedDepth    = 1;
-            result.bestMove          = depthOneMove;
-            result.bestScore         = runtime.eval;
-        }
+        if (!runtime.isInterrupted())
+            result = {.completedAnyDepth = true, .completedDepth = 1, .bestMove = depthOneMove, .bestScore = runtime.eval};
     }
     // Counters are per thread: only the main thread reports its own.
     if constexpr (kSearchStats) if (!runtime.isHelper) {

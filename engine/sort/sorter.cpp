@@ -53,6 +53,15 @@ struct MoveOrderingContext {
     uint8_t  counterPromo;
 };
 
+// The (from, to) key and promotion of an encoded move; 0 gives a key no move has.
+struct MoveKey { uint16_t ft = 0xFFFFu; uint8_t promo = 0; };
+__attribute__((always_inline))
+inline MoveKey keyOf(uint16_t encoded) noexcept {
+    if (encoded == 0) return {};
+    const chess::Move m = TT::Entry::decodeMove(encoded);
+    return {packFromTo(m.from, m.to), m.promotionType};
+}
+
 // Move::promotionType is already the piece type; 0 (no promotion) adds nothing.
 constexpr int32_t promotionGain(uint8_t promotionType) noexcept {
     return (promotionType == Board::EMPTY) ? 0 : PIECE_VALUES[promotionType] - PIECE_VALUES[Board::PAWN];
@@ -200,13 +209,7 @@ void scoreLegalMoves(MovePicker& picker, int ply, const Board& b, const SearchRu
 
     const uint16_t rawCounter = (previousMove != nullptr)
         ? runtime.counterMoves[previousMove->from][previousMove->to] : uint16_t{0};
-    uint16_t counterFt = 0xFFFFu;
-    uint8_t counterPromo = 0;
-    if (rawCounter != 0) {
-        const chess::Move cm = TT::Entry::decodeMove(rawCounter);
-        counterFt = packFromTo(cm.from, cm.to);
-        counterPromo = cm.promotionType;
-    }
+    const auto [counterFt, counterPromo] = keyOf(rawCounter);
 
     const chess::Move& k0 = runtime.killerMoves[ply][0];
     const chess::Move& k1 = runtime.killerMoves[ply][1];
@@ -223,13 +226,7 @@ void scoreLegalMoves(MovePicker& picker, int ply, const Board& b, const SearchRu
     };
     for (int k = 0; k < CONT_X_N; ++k) ctx.contX[k] = (contX != nullptr) ? contX[k] : nullptr;
 
-    uint16_t hashFt = 0xFFFFu;
-    uint8_t hashPromo = 0;
-    if (encodedHashMove != 0) {
-        const chess::Move hm = TT::Entry::decodeMove(encodedHashMove);
-        hashFt = packFromTo(hm.from, hm.to);
-        hashPromo = hm.promotionType;
-    }
+    const auto [hashFt, hashPromo] = keyOf(encodedHashMove);
 
     if (contHistEntry != nullptr) {
         scoreLegalMovesImpl<true>(picker, b, ctx, hashFt, hashPromo, promotionRank, enPassant, outHashMoveIsLegal);
