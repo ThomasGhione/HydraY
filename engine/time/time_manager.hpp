@@ -82,7 +82,7 @@ public:
     static constexpr double  STABILITY_MIN      = 0.50;
     static constexpr double  STABILITY_MAX      = 2.00;
 
-    ~TimeManager() noexcept;
+    ~TimeManager() noexcept { stop(); }
 
     int64_t moveOverheadMs = DEFAULT_MOVE_OVERHEAD_MS;
 

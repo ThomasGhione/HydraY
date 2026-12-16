@@ -317,12 +317,6 @@ inline void Board::visitKind(MoveKind kind, F&& f) noexcept {
 }
 
 __attribute__((always_inline))
-inline void Board::prepareMoveState(MoveState& st, uint8_t destBefore) const noexcept {
-    st.prev = state;
-    st.capturedPiece = destBefore;
-}
-
-__attribute__((always_inline))
 inline void Board::restoreState(const MoveState& st) noexcept {
     activeColor = oppositeColor(activeColor);
     // The slot doMove overwrote is historySize - 1 before shrinking back.
@@ -441,7 +435,8 @@ inline void Board::doMoveImpl(const Move& m, MoveState& st, const HashPrefetch& 
     const uint8_t promo = m.promotionType;
     const uint8_t moving     = get(fromIndex);
     const uint8_t destBefore = get(toIndex);
-    prepareMoveState(st, destBefore);
+    st.prev = state;
+    st.capturedPiece = destBefore;
     st.moveKind = classifyMoveKind(moving & MASK_PIECE_TYPE, moving & MASK_COLOR, fromIndex, toIndex,
                                    destBefore, st.prev.enPassant);
 
@@ -486,7 +481,8 @@ void Board::undoMove(const Move& m, const MoveState& st) noexcept {
 // Without a HashPrefetch (the tests) the prefetch reads address 0: harmless.
 __attribute__((hot))
 void Board::doNullMove(MoveState& st, const HashPrefetch& tt) noexcept {
-    prepareMoveState(st, EMPTY);
+    st.prev = state;
+    st.capturedPiece = EMPTY;
     uint64_t key = state.hash ^ zobrist::TABLES.sideToMove;
     if (st.prev.epHashFile < 8) key ^= zobrist::TABLES.enPassant[st.prev.epHashFile];
     tt.prefetch(key);

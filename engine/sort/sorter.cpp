@@ -38,12 +38,7 @@ constexpr uint16_t packFromTo(uint8_t from, uint8_t to) noexcept {
 }
 
 __attribute__((always_inline))
-inline int32_t clampHist(int16_t raw) noexcept {
-    int32_t v = raw;
-    v = (v < HISTORY_SCORE_MIN) ? HISTORY_SCORE_MIN : v;
-    v = (v > HISTORY_SCORE_MAX) ? HISTORY_SCORE_MAX : v;
-    return v;
-}
+inline int32_t clampHist(int16_t raw) noexcept { return std::clamp<int32_t>(raw, HISTORY_SCORE_MIN, HISTORY_SCORE_MAX); }
 
 // The scorer's node-invariant inputs, resolved once per node.
 struct MoveOrderingContext {
@@ -161,17 +156,6 @@ bool givesCheckAfterQuietMoveFast(const Board& b, const chess::Move& m,
         return type == fromPieceType ? (bits & ~fromBit) | toBit : bits;
     };
     return Board::attackersOf(static_cast<uint8_t>(oppKingSq), usSide, (occ & ~fromBit) | toBit, after) != 0;
-}
-
-MovePicker sortLegalMoves(MoveList moves, int ply, const Board& b, const SearchRuntime& runtime,
-                          uint16_t encodedHashMove, const chess::Move* previousMove,
-                          bool* outHashMoveIsLegal, const int16_t* contHistEntry,
-                          const int16_t* const* contX) noexcept {
-    MovePicker picker;
-    picker.moves = std::move(moves);
-    scoreLegalMoves(picker, ply, b, runtime, encodedHashMove, previousMove, outHashMoveIsLegal, contHistEntry,
-                    b.attackedBy(Board::colorToIndex(b.getActiveColor()) ^ 1), contX);
-    return picker;
 }
 
 template<bool HasContHist>

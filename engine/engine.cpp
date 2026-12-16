@@ -30,12 +30,6 @@ void Engine::bindSearchRuntime() noexcept {
     searchRuntime.syzygyProber = &syzygyProber;
 }
 
-// The network must be active before construction: the board fills its
-// accumulator when it is built.
-Engine::Engine() {
-    bindSearchRuntime();
-}
-
 void Engine::reset() noexcept {
     // A watchdog still running from an aborted search would stop the next one.
     timeManager.stop();

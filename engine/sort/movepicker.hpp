@@ -114,23 +114,19 @@ struct MovePicker {
                 m = _mm_max_epu32(m, _mm_shuffle_epi32(m, _MM_SHUFFLE(1, 0, 3, 2)));
                 m = _mm_max_epu32(m, _mm_shuffle_epi32(m, _MM_SHUFFLE(2, 3, 0, 1)));
                 best = static_cast<uint32_t>(_mm_cvtsi128_si32(m));
-            } else {
-                // At most 7 keys remain: disable auto-vectorisation so clang does not
-                // emit a dead 32-wide vector loop and its invariant setup before the branch.
+            } else
+#endif
+            {
+                // With AVX2 at most 7 keys remain: disable auto-vectorisation so clang does
+                // not emit a dead 32-wide vector loop and its invariant setup before the branch.
                 best = keys[currentIndex];
-#if defined(__clang__)
+#if defined(__clang__) && defined(__AVX2__)
                 #pragma clang loop vectorize(disable)
 #endif
                 for (int i = currentIndex + 1; i < moves.size; ++i) {
                     best = best > keys[i] ? best : keys[i];
                 }
             }
-#else
-            best = keys[currentIndex];
-            for (int i = currentIndex + 1; i < moves.size; ++i) {
-                best = best > keys[i] ? best : keys[i];
-            }
-#endif
             const int bestIdx = 255 - static_cast<int>(best & 255u);
 
             // Deferred SEE: finalise the top candidate; only when it actually

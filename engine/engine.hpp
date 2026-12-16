@@ -32,7 +32,9 @@ namespace engine {
 
 class Engine final {
 public:
-    Engine();
+    // The network must be active before construction: the board fills its
+    // accumulator when it is built.
+    Engine() { bindSearchRuntime(); }
 
     void reset() noexcept;
     // Clears the stop flags and any stale ponderhit. The UCI reader thread calls

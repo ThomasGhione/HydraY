@@ -90,8 +90,6 @@ public:
         if (!resize(DEFAULT_HASH_MB)) throw std::bad_alloc{};
     }
 
-    void prefetch(uint64_t key) const noexcept { __builtin_prefetch(bucketFor(key), 0, 3); }
-
     [[nodiscard]] const std::byte* rawTableBase() const noexcept {
         return reinterpret_cast<const std::byte*>(table_.get());
     }

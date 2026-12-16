@@ -258,8 +258,4 @@ MovePicker generateQSearchEvasions(const Board& b, uint64_t checkers) noexcept {
     return picker;
 }
 
-MovePicker generateQSearchTacticalMoves(const Board& b, int32_t standPat, int32_t alpha, int ply) noexcept {
-    return Sorter::sortTacticalMoves(generateTacticalMoves(b), b, standPat, alpha, ply);
-}
-
 } // namespace engine::MoveGenerator

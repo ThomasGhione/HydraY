@@ -83,13 +83,8 @@ std::string Board::boardToFen() const {
     for (int i = 0; i < 4; ++i)
         if (state.castle & (1 << i)) fen += "KQkq"[i];
     if (fen.size() == castleStart) fen += '-';
-    if (!isValidSquare(state.enPassant)) fen += " -";
-    else { fen += ' '; fen += squareToString(state.enPassant); }
-    fen += ' ';
-    fen += std::to_string(state.halfMoveClock);
-    fen += ' ';
-    fen += std::to_string(state.fullMoveClock);
-    return fen;
+    fen += ' ' + (isValidSquare(state.enPassant) ? squareToString(state.enPassant) : std::string("-"));
+    return fen + ' ' + std::to_string(state.halfMoveClock) + ' ' + std::to_string(state.fullMoveClock);
 }
 
 }

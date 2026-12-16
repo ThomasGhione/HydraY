@@ -23,10 +23,6 @@
 
 namespace engine::time {
 
-TimeManager::~TimeManager() noexcept {
-    stop();
-}
-
 void TimeManager::init(const Limits& limits, bool sideIsWhite, int movesPlayed,
                        std::atomic<bool>* stopFlag) noexcept {
     stop(); // ensure no stale watchdog from a previous search

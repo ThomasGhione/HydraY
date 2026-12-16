@@ -65,27 +65,9 @@ public:
 
     // --- Enums ---
 
-    enum piece_id : uint8_t {
-        EMPTY  = 0x0,
-        PAWN   = 0x1,
-        KNIGHT = 0x2,
-        BISHOP = 0x3,
-        ROOK   = 0x4,
-        QUEEN  = 0x5,
-        KING   = 0x6,
-        BLACK  = 0x0,
-        WHITE  = 0x8,
-    };
+    enum piece_id : uint8_t { EMPTY, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, BLACK = 0, WHITE = 0x8 };
 
-    enum class MoveKind : uint8_t {
-        Quiet = 0,
-        Capture,
-        DoublePawnPush,
-        EnPassant,
-        Castling,
-        PromotionQuiet,
-        PromotionCapture
-    };
+    enum class MoveKind : uint8_t { Quiet, Capture, DoublePawnPush, EnPassant, Castling, PromotionQuiet, PromotionCapture };
 
     // --- Public structs ---
 
@@ -295,7 +277,6 @@ private:
     template<bool Record> inline void addPieceToBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
     template<bool Record> inline void removePieceFromBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
     template<bool Record> inline void relocate(uint8_t piece, uint8_t fromIndex, uint8_t toIndex, NNUE::Accumulator* f = nullptr) noexcept;
-    inline void prepareMoveState(MoveState& st, uint8_t destBefore) const noexcept;
     inline void restoreState(const MoveState& st) noexcept;
     inline void passTurn(bool resetHalfMoves) noexcept;
     template<typename F>

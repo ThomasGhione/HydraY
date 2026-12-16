@@ -66,9 +66,7 @@ namespace {
         const chess::Move ponderMove = engine.tt.probeDecodedMove(board.getHash());
         if (!chess::isValidSquare(ponderMove.from)) return {};
 
-        return board.move(ponderMove)
-            ? (" ponder " + ponderMove.toUCIString())
-            : std::string{};
+        return board.move(ponderMove) ? " ponder " + ponderMove.toUCIString() : std::string{};
     }
 
 }

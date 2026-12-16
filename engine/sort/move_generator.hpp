@@ -39,7 +39,5 @@ inline MoveList generateLegalMoves(const chess::Board& b) noexcept {
 MoveList generateTacticalMoves(const chess::Board& b) noexcept;
 
 MovePicker generateQSearchEvasions(const chess::Board& b, uint64_t checkers) noexcept;
-MovePicker generateQSearchTacticalMoves(const chess::Board& b, int32_t standPat,
-                                        int32_t alpha, int ply) noexcept;
 
 } // namespace engine::MoveGenerator

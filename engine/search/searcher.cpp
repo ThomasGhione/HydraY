@@ -312,7 +312,7 @@ struct SearchContext {
     // high. Always false at PV nodes.
     bool     cutNode         {};
     uint64_t threats         {};
-    int16_t* contX[CONT_X_N] {};
+    std::array<int16_t*, CONT_X_N> contX {};
 };
 
 struct SearchMoveResult {
@@ -598,7 +598,6 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     int32_t early = 0;
     if (enterNode(b, runtime, ply, early)) return early;
 
-    constexpr bool isPVNode = PV;
     // Mate-distance pruning; it never demotes a PV node to a null window.
     if (ply > 0) {
         alpha = std::max(alpha, -MATE_VALUE + ply);
@@ -688,7 +687,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     }
 
     // Interior non-PV node past the root: the gate for NMP, RFP and ProbCut.
-    const bool interiorNonPv = !isPVNode && !inCheck && ply > 0;
+    const bool interiorNonPv = !PV && !inCheck && ply > 0;
 
     // Null move when the eval is within ~100cp of beta. One non-pawn piece is
     // enough of a zugzwang guard; pawn-only endings skip it.
@@ -755,7 +754,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         contHistEntry = &runtime.contHist[side ^ 1][prevPiece - 1][previousMove->to][0][0];
     }
 
-    int16_t* contX[CONT_X_N];
+    std::array<int16_t*, CONT_X_N> contX;
     for (int k = 0; k < CONT_X_N; ++k) {
         const int p = ply - CONT_X_PLIES[k];
         const int row = (p >= 0) ? runtime.contRowStack[p] : -1;
@@ -769,18 +768,17 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     bool hasHashMove = false;
     const uint64_t threats = b.attackedBy(side ^ 1);
     Sorter::scoreLegalMoves(movePicker, ply, b, runtime, tte.move, previousMove, &hasHashMove, contHistEntry, threats,
-                            contX);
+                            contX.data());
     // Without a verified hash move: no singular extension, and IIR reduces:
     // one ply of depth at PV and cut nodes, else one more LMR ply.
     const bool iirNode = !hasHashMove && depth >= 6 && ply > 0;
-    const bool iirDepth = !hasHashMove && depth >= IIR_MIN_DEPTH && ply > 0 && (isPVNode || cutNode);
+    const bool iirDepth = !hasHashMove && depth >= IIR_MIN_DEPTH && ply > 0 && (PV || cutNode);
     if (iirDepth) --depth;
     SearchContext ctx{
         previousMove, contHistEntry, depth, ply, staticEval,
         hasHashMove ? singularExtension : 0, excludedMove, activeColor, inCheck,
-        iirNode && !iirDepth, improving, cutNode && !isPVNode, threats, {}
+        iirNode && !iirDepth, improving, cutNode && !PV, threats, contX
     };
-    for (int k = 0; k < CONT_X_N; ++k) ctx.contX[k] = contX[k];
 
     const SearchMoveResult result = searchMoves<PV>(b, movePicker, ctx, alpha, beta, runtime, allowHeuristicUpdates);
     const int32_t best = result.score;
@@ -853,7 +851,7 @@ int32_t quiescenceSearch(Board& b, SearchRuntime& runtime, int32_t alpha, int32_
     }
 
     MovePicker movePicker = inCheck ? MoveGenerator::generateQSearchEvasions(b, checkers)
-                                    : MoveGenerator::generateQSearchTacticalMoves(b, best, alpha, ply);
+                                    : Sorter::sortTacticalMoves(MoveGenerator::generateTacticalMoves(b), b, best, alpha, ply);
     if (!movePicker.hasNext()) return inCheck ? (-MATE_VALUE + ply) : best; // mated, or the stand pat
 
     const Board::HashPrefetch qsPrefetch = hashPrefetch(tt);
@@ -885,8 +883,10 @@ Move getBestMove(Board& rootBoard, const MoveList& moves, SearchRuntime& runtime
     Move bestMove = moves[0];
     bool searchedAnyMove = false;
 
-    MovePicker ordered = Sorter::sortLegalMoves(moves, 0, rootBoard, runtime,
-                                                runtime.transpositionTable->probeEntry(rootBoard.getHash()).move);
+    MovePicker ordered;
+    ordered.moves = moves;
+    Sorter::scoreLegalMoves(ordered, 0, rootBoard, runtime, runtime.transpositionTable->probeEntry(rootBoard.getHash()).move,
+                            nullptr, nullptr, nullptr, rootBoard.attackedBy(Board::colorToIndex(rootBoard.getActiveColor()) ^ 1));
     ordered.fullSort(); // the root iterates the list directly
 
     // ply 2 compares against the root, which never writes slot 0 itself;
