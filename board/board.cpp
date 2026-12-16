@@ -94,18 +94,13 @@ bool Board::canCastle(int right) const noexcept {
     return true;
 }
 
-void Board::recomputeHashAndEp() noexcept {
-    state.hash = zobrist::computeHashKey(*this);
-    state.epHashFile = 0xFF;
-    if (zobrist::hasPseudoLegalEnPassantCapture(*this, getEnPassant()))
-        state.epHashFile = chess::file(getEnPassant());
-}
-
+// The hash from scratch, and a history holding only the current position.
 void Board::rebuildRepetitionHistory() noexcept {
-    recomputeHashAndEp();
-    state.historySize = 0;
+    state.hash = zobrist::computeHashKey(*this);
+    state.epHashFile = zobrist::hasPseudoLegalEnPassantCapture(*this, getEnPassant()) ? chess::file(getEnPassant()) : uint8_t{0xFF};
     state.pliesFromNull = 255;
-    repetitionHistory[state.historySize++] = state.hash;
+    state.historySize = 1;
+    repetitionHistory[0] = state.hash;
 }
 
 void Board::updateRepetitionAfterMove(bool resetHistory, MoveState& st) noexcept {

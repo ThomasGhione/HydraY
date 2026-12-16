@@ -305,7 +305,6 @@ private:
 
     // --- Private helpers: FEN & hash ---
     static uint8_t safeParseInt(const std::string& section, int min, int max, int defaultValue);
-    void           recomputeHashAndEp() noexcept;
     void           rebuildRepetitionHistory() noexcept;
     void           updateRepetitionAfterMove(bool resetHistory, MoveState& st) noexcept;
     void           copyFromBoard(const Board& other) noexcept;
