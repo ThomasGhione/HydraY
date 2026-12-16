@@ -26,8 +26,7 @@
 namespace chess {
 
 uint8_t Board::safeParseInt(const std::string& section, int min, int max, int defaultValue) {
-    if (section.empty()) return defaultValue;
-    int v = 0;
+    int v = 0;   // an empty section fails to parse too
     auto res = std::from_chars(section.data(), section.data() + section.size(), v);
     return (res.ec == std::errc{} && res.ptr == section.data() + section.size()) ? std::clamp(v, min, max) : defaultValue;
 }
@@ -77,10 +76,9 @@ std::string Board::boardToFen() const {
     for (int sq = 0; sq < 64; ++sq) squares[sq] = PIECE_LETTERS[chessboard[sq]];
     std::string fen = placementFen(squares);
     fen += activeColor == WHITE ? " w " : " b ";
-    const size_t castleStart = fen.size();
     for (int i = 0; i < 4; ++i)
         if (state.castle & (1 << i)) fen += "KQkq"[i];
-    if (fen.size() == castleStart) fen += '-';
+    if (state.castle == 0) fen += '-';
     fen += ' ' + (isValidSquare(state.enPassant) ? squareToString(state.enPassant) : std::string("-"));
     return fen + ' ' + std::to_string(state.halfMoveClock) + ' ' + std::to_string(state.fullMoveClock);
 }

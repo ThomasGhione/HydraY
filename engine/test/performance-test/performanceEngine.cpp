@@ -44,10 +44,8 @@ const auto performanceEngineSuite = [] {
   using namespace ut;
 
   "performance searchPosition depth 11"_test = []{
-    engine::Engine e = engine::Engine();
-    constexpr int depth = 11;
-
-    const int64_t duration = msOf([&] { e.search(engine::time::Limits{.maxDepth = depth}); });
+    engine::Engine e;
+    const int64_t duration = msOf([&] { e.search(engine::time::Limits{.maxDepth = 11}); });
 
     printf("Depth 11 search completed in %lu ms\n", duration);
     expect(duration < 9000);
@@ -55,9 +53,7 @@ const auto performanceEngineSuite = [] {
 
     
   "avg performance searchPosition depth 10 over 20 runs"_test = []{
-    engine::Engine e = engine::Engine();
-    constexpr int depth = 10;
-
+    engine::Engine e;
     constexpr int runs = 20;
     int64_t totalDuration = 0;
 
@@ -66,12 +62,11 @@ const auto performanceEngineSuite = [] {
     // ourselves - otherwise every run re-searches the identical root position and
     // hits a fully warm TT (~0 ms at any depth), measuring nothing.
     int completedRuns = 0;
-    for (int i = 0; i < runs; ++i) {
+    while (completedRuns < runs) {
         chess::Move move;
-        const int64_t duration = msOf([&] { move = e.search(engine::time::Limits{.maxDepth = depth}); });
-        printf("Run %d completed in %lu ms\n", i + 1, duration);
+        const int64_t duration = msOf([&] { move = e.search(engine::time::Limits{.maxDepth = 10}); });
+        printf("Run %d completed in %lu ms\n", ++completedRuns, duration);
         totalDuration += duration;
-        ++completedRuns;
 
         // Advance the self-play game so the next run is a new position; stop if
         // there is no legal move (checkmate / stalemate / terminal).
@@ -80,8 +75,7 @@ const auto performanceEngineSuite = [] {
         e.board.doMove(move, state);
     }
 
-    double avgDuration = static_cast<double>(totalDuration) / completedRuns;
-
+    const double avgDuration = static_cast<double>(totalDuration) / completedRuns;
     printf("Average Depth 10 search time over %d runs: %.2f ms\n\n", runs, avgDuration);
     expect(avgDuration < 700);
   };
