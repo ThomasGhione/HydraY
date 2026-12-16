@@ -74,15 +74,13 @@ constexpr bool pairIsFeature(int a, int v) noexcept {
         && !(tv == QUEEN && (ta == BISHOP || ta == ROOK || ta == KING));
 }
 
-constexpr bool mutual(int a, int v) noexcept {
-    return a % 6 == v % 6 && (a % 6 != PAWN || a / 6 != v / 6);
-}
-
-// The victim squares that index the features of a on `from` against v.
+// The victim squares that index the features of a on `from` against v. A
+// mutual pair (same type, pawns only of opposite colours) counts each square
+// pair once: only the victims above `from`.
 constexpr uint64_t targets(int a, int v, int from) noexcept {
     uint64_t m = EMPTY_BOARD_ATTACKS[a][from];
     if (v % 6 == PAWN) m &= ~BACK_RANKS;
-    if (mutual(a, v)) m &= ~((2ULL << from) - 1);
+    if (a % 6 == v % 6 && (a % 6 != PAWN || a / 6 != v / 6)) m &= ~((2ULL << from) - 1);
     return m;
 }
 

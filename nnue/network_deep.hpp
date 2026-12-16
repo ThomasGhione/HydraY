@@ -145,14 +145,9 @@ inline constexpr size_t THREAT_BYTES = static_cast<size_t>(THREAT_FEATURES) * HI
 // loader must read, and it has to be computed from the fields rather than from
 // sizeof(NetworkDeep), which alignas can inflate.
 [[nodiscard]] constexpr size_t payloadBytes(int buckets, bool threats) noexcept {
-    const auto ob = static_cast<size_t>(buckets);
-    return static_cast<size_t>(INPUT_BUCKETS) * INPUTS * HIDDEN * sizeof(int16_t)
-         + static_cast<size_t>(HIDDEN) * sizeof(int16_t)
-         + ob * L1_SIZE * HIDDEN * sizeof(int8_t)
-         + ob * L1_SIZE * sizeof(float)
-         + ob * L1_SIZE * sizeof(float)
-         + ob * sizeof(float)
-         + (threats ? THREAT_BYTES : 0);
+    using N = NetworkDeep;
+    return sizeof(N::l0w) + sizeof(N::l0b) + (threats ? THREAT_BYTES : 0)
+         + static_cast<size_t>(buckets) * (sizeof(N::l1w[0]) + sizeof(N::l1b[0]) + sizeof(N::l2w[0]) + sizeof(N::l2b[0]));
 }
 // bullet pads the payload to 64 B with PAD_TAG repeated, and adds nothing when
 // it is already a multiple.
