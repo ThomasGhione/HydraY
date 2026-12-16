@@ -74,58 +74,11 @@ void Board::rebuildBitboardsFromSquares() noexcept {
     refreshNnueAccumulator();
 }
 
-bool Board::move(Move move) noexcept {
-    const uint8_t moving = get(move.from);
-    if (moving == EMPTY || (moving & MASK_COLOR) != activeColor) [[unlikely]]
-        return false;
-    if (!isLegalPseudoMove(move.from, move.to, moving)) [[unlikely]]
-        return false;
-    MoveState st{};
-    doMove(move, st);
-    return true;
-}
-
-// The destination is in reach, and our king (on its new square if it is the
-// mover) stands unattacked once the mover and its capture are lifted.
-bool Board::isLegalPseudoMove(uint8_t fromIndex, uint8_t toIndex, uint8_t fromPiece) const noexcept {
-    const uint8_t color = fromPiece & MASK_COLOR;
-    const uint8_t dest = get(toIndex);
-    if (dest != EMPTY && (dest & MASK_COLOR) == color) [[unlikely]] return false;
-    const int side = colorToIndex(color);
-    const uint64_t toBit = 1ULL << toIndex;
-    uint64_t captured = (dest != EMPTY) ? toBit : 0ULL;
-    uint64_t reach = 0ULL;
-    switch (fromPiece & MASK_PIECE_TYPE) {
-        case PAWN:
-            reach = pieces::PAWN_ATTACKS[side][fromIndex];
-            if (!(reach & toBit)) {
-                reach = (dest == EMPTY) ? pieces::getPawnForwardPushes(fromIndex, color == WHITE, occupancy) : 0ULL;
-            } else if (dest == EMPTY) {
-                // A diagonal step to an empty square is en passant or nothing.
-                if (toIndex != state.enPassant) return false;
-                captured = 1ULL << enPassantVictim(fromPiece, toIndex);
-            }
-            break;
-        case KNIGHT: reach = pieces::KNIGHT_ATTACKS[fromIndex]; break;
-        case BISHOP: reach = pieces::Bishop::attacks(fromIndex, occupancy); break;
-        case ROOK:   reach = pieces::Rook::attacks(fromIndex, occupancy); break;
-        case QUEEN:  reach = pieces::Rook::attacks(fromIndex, occupancy) | pieces::Bishop::attacks(fromIndex, occupancy); break;
-        case KING: {
-            // Only castling moves the king two files: a one-step offset is 1, 7, 8 or 9.
-            const int diff = static_cast<int>(toIndex) - fromIndex;
-            if (diff == 2 || diff == -2) [[unlikely]] {
-                const int right = 2 * side + (diff < 0);
-                return fromIndex == CASTLINGS[right].king && canCastle(right);
-            }
-            reach = pieces::KING_ATTACKS[fromIndex];
-            break;
-        }
-        default: return false;
-    }
-    if (!(reach & toBit) || !bb[KING][side]) [[unlikely]] return false;
-    const uint64_t occNew = (occupancy & ~(1ULL << fromIndex) & ~captured) | toBit;
-    const auto king = static_cast<uint8_t>((fromPiece & MASK_PIECE_TYPE) == KING ? toIndex : std::countr_zero(bb[KING][side]));
-    return (attackersOf(king, side ^ 1, occNew) & ~captured) == 0;
+// Out of line: LTO inlines it at the generator's seven call sites otherwise.
+__attribute__((noinline)) bool Board::kingSafeAfter(int side, uint8_t from, uint8_t to, uint64_t captured) const noexcept {
+    const auto king = static_cast<uint8_t>(std::countr_zero(bb[KING][side]));
+    const uint64_t occNew = (occupancy & ~(1ULL << from) & ~captured) | (1ULL << to);
+    return (attackersOf(from == king ? to : king, static_cast<uint8_t>(side ^ 1), occNew) & ~captured) == 0;
 }
 
 uint64_t Board::checkersTo(uint8_t color) const noexcept {

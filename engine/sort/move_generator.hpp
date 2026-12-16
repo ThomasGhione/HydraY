@@ -40,4 +40,8 @@ MoveList generateTacticalMoves(const chess::Board& b) noexcept;
 
 MovePicker generateQSearchEvasions(const chess::Board& b, uint64_t checkers) noexcept;
 
+// Plays `move` (coordinates and promotion piece, as UCI gives them) if it is
+// legal here; otherwise returns false and leaves the board as it was.
+bool playIfLegal(chess::Board& b, chess::Move move) noexcept;
+
 } // namespace engine::MoveGenerator

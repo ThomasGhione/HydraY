@@ -73,7 +73,7 @@ inline void appendPawnTargets(const Board& b, MoveList& moves, int from, uint64_
         const int to = pieces::popLSB(targets);
         if constexpr (!CanPromote) {
             if (chess::isValidSquare(enPassant) && to == enPassant && chess::file(to) != chess::file(from)
-                && !b.isLegalPseudoMove(from, to, pawnPiece)) continue;
+                && !b.kingSafeAfter(!IsWhite, from, to, 1ULL << Board::enPassantVictim(pawnPiece, to))) continue;
             moves.emplace_back(from, to);
         } else {
             appendPromotions(moves, from, to);
@@ -179,7 +179,6 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
     const SideView<IsWhite> v(b);
     const bool inCheck = (checkers != 0ULL);
     const bool inDoubleCheck = (checkers & (checkers - 1)) != 0ULL;
-    const uint8_t kingPiece = Board::KING | v.color;
     const int kingFrom = std::countr_zero(v.kings);
 
     // Single check: capture the checker or block the ray (empty for contact and knight checks).
@@ -196,7 +195,7 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
             while (mask) moves.emplace_back(kingFrom, pieces::popLSB(mask));
         } else if (mask) {
             const int to = std::countr_zero(mask);
-            if (b.isLegalPseudoMove(kingFrom, to, kingPiece)) moves.emplace_back(kingFrom, to);
+            if (b.kingSafeAfter(v.side, kingFrom, to, 1ULL << to)) moves.emplace_back(kingFrom, to);
         }
 
         if (!inCheck) { // castling: illegal when in check.
@@ -221,7 +220,7 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
         uint64_t kingCaptures = pieces::KING_ATTACKS[kingFrom] & v.oppOcc;
         while (kingCaptures) {
             const int to = pieces::popLSB(kingCaptures);
-            if (b.isLegalPseudoMove(kingFrom, to, kingPiece)) moves.emplace_back(kingFrom, to);
+            if (b.kingSafeAfter(v.side, kingFrom, to, 1ULL << to)) moves.emplace_back(kingFrom, to);
         }
     }
 }
@@ -256,6 +255,19 @@ MovePicker generateQSearchEvasions(const Board& b, uint64_t checkers) noexcept {
         picker.seePending[i] = SeePending::Final;
     }
     return picker;
+}
+
+bool playIfLegal(Board& b, chess::Move move) noexcept {
+    // A promotion without a valid piece is a queen's, as in doMove.
+    const uint8_t promo = (move.promotionType >= Board::KNIGHT && move.promotionType <= Board::QUEEN)
+                        ? move.promotionType : uint8_t{Board::QUEEN};
+    for (const chess::Move& m : generateLegalMoves(b)) {
+        if (m.from != move.from || m.to != move.to || (m.promotionType != 0 && m.promotionType != promo)) continue;
+        Board::MoveState st{};
+        b.doMove(m, st);
+        return true;
+    }
+    return false;
 }
 
 } // namespace engine::MoveGenerator

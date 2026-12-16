@@ -21,6 +21,7 @@
 
 #include "../ascii_utils.hpp"
 #include "../engine/engine.hpp"
+#include "../engine/sort/move_generator.hpp"
 #include "../nnue/nnue.hpp"
 #include "output.hpp"
 
@@ -29,6 +30,8 @@
 #include <iostream>
 
 namespace {
+    using engine::MoveGenerator::playIfLegal;
+
     // "RfpMarginPerDepth", "RFP_MARGIN_PER_DEPTH" and "rfp margin per depth"
     // all name the same option.
     std::string normalizedOptionName(std::string_view optionName) {
@@ -61,12 +64,12 @@ namespace {
 
     std::string ponderSuffix(const engine::Engine& engine, const chess::Move& bestMove) noexcept {
         chess::Board board = engine.board;
-        if (!board.move(bestMove)) return {};
+        if (!playIfLegal(board, bestMove)) return {};
 
         const chess::Move ponderMove = engine.tt.probeDecodedMove(board.getHash());
         if (!chess::isValidSquare(ponderMove.from)) return {};
 
-        return board.move(ponderMove) ? " ponder " + ponderMove.toUCIString() : std::string{};
+        return playIfLegal(board, ponderMove) ? " ponder " + ponderMove.toUCIString() : std::string{};
     }
 
 }
@@ -235,7 +238,7 @@ namespace uci {
             const chess::Square from = token.size() >= 4 ? chess::parseSquare(token.substr(0, 2)) : chess::NO_SQUARE;
             const chess::Square to = token.size() >= 4 ? chess::parseSquare(token.substr(2, 2)) : chess::NO_SQUARE;
             const uint8_t promo = (token.size() > 4) ? chess::Move::promotionTypeFromChar(token[4]) : 0;
-            if (!chess::isValidSquare(from) || !chess::isValidSquare(to) || !engine.board.move({from, to, promo})) {
+            if (!chess::isValidSquare(from) || !chess::isValidSquare(to) || !playIfLegal(engine.board, {from, to, promo})) {
                 emit("info string illegal move " + token + ": it and the moves after it are ignored\n");
                 break;
             }

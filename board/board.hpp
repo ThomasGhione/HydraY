@@ -172,13 +172,18 @@ public:
     void undoMove(const Move& m, const MoveState& st) noexcept;
     void doNullMove(MoveState& st, const HashPrefetch& tt = {}) noexcept;
     void undoNullMove(const MoveState& st) noexcept;
-    bool move(Move move) noexcept;
 
     // --- Legality & attack queries ---
-    bool isLegalPseudoMove(uint8_t fromIndex, uint8_t toIndex, uint8_t fromPiece) const noexcept;
+    // Whether `side`'s king stands unattacked after the move from -> to that
+    // also lifts `captured` (the target, or the pawn taken en passant).
+    bool kingSafeAfter(int side, uint8_t from, uint8_t to, uint64_t captured) const noexcept;
     // Whether the side of `right` may castle that way now (CASTLINGS[right]).
     bool canCastle(int right) const noexcept;
     bool inCheck(uint8_t color) const noexcept { return checkersTo(color) != 0; }
+    // The square of the pawn that `pawn` takes en passant on toIndex.
+    static constexpr uint8_t enPassantVictim(uint8_t pawn, uint8_t toIndex) noexcept {
+        return static_cast<uint8_t>(toIndex + ((pawn & MASK_COLOR) == WHITE ? 8 : -8));
+    }
     // The pieces of `side` that attack sq with `occ` as the blockers, where
     // piecesOf(type) is that side's bitboard of a piece type.
     template<typename PiecesOf>
@@ -297,10 +302,6 @@ private:
     // --- Private helpers: move classification ---
     static constexpr bool isCaptureKind(MoveKind k) noexcept { return k == MoveKind::Capture || k == MoveKind::PromotionCapture; }
     static constexpr bool isPromotionKind(MoveKind k) noexcept { return k == MoveKind::PromotionQuiet || k == MoveKind::PromotionCapture; }
-    // The square of the pawn that `pawn` takes en passant on toIndex.
-    static constexpr uint8_t enPassantVictim(uint8_t pawn, uint8_t toIndex) noexcept {
-        return static_cast<uint8_t>(toIndex + ((pawn & MASK_COLOR) == WHITE ? 8 : -8));
-    }
     [[nodiscard]] static inline MoveKind    classifyMoveKind(uint8_t movingType, uint8_t movingColor,
                                                               uint8_t fromIndex, uint8_t toIndex,
                                                               uint8_t destBefore, const Square& prevEnPassant) noexcept;

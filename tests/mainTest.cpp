@@ -22,6 +22,7 @@
 #include "../board/piece.hpp"
 #include "../engine/perft.hpp"
 #include "../engine/search/searcher.hpp"
+#include "../engine/sort/move_generator.hpp"
 #include "../nnue/nnue.hpp"
 
 #include <cassert>
@@ -35,7 +36,7 @@ void testQuiescenceScoresThreefoldAsDrawBeforeStaticEval() {
 
     for (int i = 0; i < 8; ++i) {
         const std::string_view m = std::string_view("h1g1a8b8g1h1b8a8").substr(4 * (i % 4), 4);
-        assert(board.move({chess::parseSquare(m.substr(0, 2)), chess::parseSquare(m.substr(2, 2))}));
+        assert(engine::MoveGenerator::playIfLegal(board, {chess::parseSquare(m.substr(0, 2)), chess::parseSquare(m.substr(2, 2))}));
     }
 
     assert(board.isThreefoldRepetition());
@@ -67,10 +68,10 @@ void testRootDrawTerminalDoesNotSearchFallbackMove() {
 
 void testBoardMoveRejectsWrongSideToMove() {
     chess::Board board;
-    assert(!board.move({chess::parseSquare("e7"), chess::parseSquare("e5")}));
+    assert(!engine::MoveGenerator::playIfLegal(board, {chess::parseSquare("e7"), chess::parseSquare("e5")}));
     assert(board.getActiveColor() == chess::Board::WHITE);
-    assert(board.move({chess::parseSquare("e2"), chess::parseSquare("e4")}));
-    assert(!board.move({chess::parseSquare("d2"), chess::parseSquare("d4")}));
+    assert(engine::MoveGenerator::playIfLegal(board, {chess::parseSquare("e2"), chess::parseSquare("e4")}));
+    assert(!engine::MoveGenerator::playIfLegal(board, {chess::parseSquare("d2"), chess::parseSquare("d4")}));
 }
 
 // Exhaustive move-generation check: the standard perft positions against their
