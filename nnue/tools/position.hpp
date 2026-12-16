@@ -156,11 +156,9 @@ inline bool isBinaryPositionsFile(const char* path) {
     in.seekg(0);
     char buf[512];
     in.read(buf, std::min<std::streamsize>(sizeof(buf), sz));
-    for (std::streamsize i = 0; i < in.gcount(); ++i) {
-        const auto ch = static_cast<unsigned char>(buf[i]);
-        if (ch == 0 || (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t')) return true;
-    }
-    return false;
+    return std::any_of(buf, buf + in.gcount(), [](unsigned char ch) {
+        return ch == 0 || (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t');
+    });
 }
 
 // One FEN per line, or bulletformat records (default cap 20,000).
