@@ -23,6 +23,9 @@
 
 namespace engine::time {
 
+// ms * factor, truncated toward zero.
+static constexpr int64_t scaled(int64_t ms, double factor) noexcept { return static_cast<int64_t>(static_cast<double>(ms) * factor); }
+
 void TimeManager::init(const Limits& limits, bool sideIsWhite, int movesPlayed,
                        std::atomic<bool>* stopFlag) noexcept {
     stop(); // ensure no stale watchdog from a previous search
@@ -61,20 +64,16 @@ void TimeManager::init(const Limits& limits, bool sideIsWhite, int movesPlayed,
     if (myInc <= 0 && movesPlayed < OPENING_MOVES)
         base *= OPENING_MIN_SCALE + (1.0 - OPENING_MIN_SCALE) * (static_cast<double>(movesPlayed) / OPENING_MOVES);
 
-    softCapMs_ = std::max<int64_t>(MIN_THINK_MS, static_cast<int64_t>(static_cast<double>(timeLeft) * OPT_MAX_FRACTION));
+    softCapMs_ = std::max(MIN_THINK_MS, scaled(timeLeft, OPT_MAX_FRACTION));
     baseMs_ = std::clamp<int64_t>(static_cast<int64_t>(base), MIN_THINK_MS, softCapMs_);
     // Hard ceiling: never risk the clock. Fixed at init so it does not
     // fluctuate with stability feedback.
-    const int64_t hardByFrac = static_cast<int64_t>(static_cast<double>(timeLeft) * HARD_MAX_FRACTION);
-    const int64_t hardByMult = static_cast<int64_t>(static_cast<double>(baseMs_) * HARD_MULT);
-    hardMs_ = std::min<int64_t>(std::max<int64_t>(baseMs_, std::min(hardByFrac, hardByMult)), timeLeft);
+    hardMs_ = std::min(std::max(baseMs_, std::min(scaled(timeLeft, HARD_MAX_FRACTION), scaled(baseMs_, HARD_MULT))), timeLeft);
     recomputeSoft();
 }
 
 void TimeManager::recomputeSoft() noexcept {
-    const int64_t s = std::clamp<int64_t>(static_cast<int64_t>(static_cast<double>(baseMs_) * stabilityFactor_),
-                                          MIN_THINK_MS, softCapMs_);
-    softMs_ = std::max<int64_t>(MIN_THINK_MS, std::min<int64_t>(s, hardMs_));
+    softMs_ = std::max(MIN_THINK_MS, std::min(std::clamp(scaled(baseMs_, stabilityFactor_), MIN_THINK_MS, softCapMs_), hardMs_));
 }
 
 // After each completed root iteration: an unsettled best move or a falling
@@ -162,8 +161,7 @@ void TimeManager::checkHardDeadline() const noexcept {
 bool TimeManager::shouldStartNextDepth() const noexcept {
     // go movetime is the user's budget: only the hard deadline ends it.
     if (!useTm_ || fixedTime_ || pondering_.load(std::memory_order_acquire)) return true;
-    const auto threshold = static_cast<int64_t>(static_cast<double>(softMs_) * START_NEXT_FRACTION);
-    return elapsedMs() < std::max<int64_t>(MIN_THINK_MS, threshold);
+    return elapsedMs() < std::max(MIN_THINK_MS, scaled(softMs_, START_NEXT_FRACTION));
 }
 
 } // namespace engine::time
