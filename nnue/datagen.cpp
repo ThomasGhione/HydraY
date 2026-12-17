@@ -22,7 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -710,11 +710,9 @@ constexpr const char* DATAGEN_USAGE =
 
 // Whole decimal strings only: "8k" or "-1" must not become 8 or 2^64-1.
 bool parseCount(const char* text, uint64_t& value) {
-    if (text == nullptr || *text < '0' || *text > '9') return false;
-    char* end = nullptr;
-    errno = 0;
-    value = std::strtoull(text, &end, 10);
-    return errno == 0 && *end == '\0';
+    const std::string_view s(text);
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    return ec == std::errc{} && ptr == s.data() + s.size();
 }
 
 struct DatagenOptions {

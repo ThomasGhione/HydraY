@@ -51,6 +51,7 @@
 
 #include <cstdio>
 #include <iterator>
+#include <map>
 
 using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
@@ -68,7 +69,7 @@ bool loadWeights(const char* path, FloatNet& net) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     const std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::vector<float> l0w, l0f, l1w, l2w;
+    std::map<std::string, std::vector<float>> blocks;
     for (size_t p = 0; p < d.size();) {
         const auto nl = std::find(d.begin() + static_cast<std::ptrdiff_t>(p), d.end(), '\n');
         if (nl == d.end()) return false;
@@ -81,14 +82,10 @@ bool loadWeights(const char* path, FloatNet& net) {
         std::vector<float> v(n);
         std::memcpy(v.data(), &d[e + 9], n * 4);
         p = e + 9 + n * 4;
-        if (id == "l0w") l0w = std::move(v);
-        else if (id == "l0f") l0f = std::move(v);
-        else if (id == "l0b") net.l0b = std::move(v);
-        else if (id == "l1w") l1w = std::move(v);
-        else if (id == "l1b") net.l1b = std::move(v);
-        else if (id == "l2w") l2w = std::move(v);
-        else if (id == "l2b") net.l2b = std::move(v);
+        blocks[id] = std::move(v);
     }
+    const auto &l0w = blocks["l0w"], &l0f = blocks["l0f"], &l1w = blocks["l1w"], &l2w = blocks["l2w"];
+    for (const auto& [id, dst] : {std::pair{"l0b", &net.l0b}, {"l1b", &net.l1b}, {"l2b", &net.l2b}}) *dst = blocks[id];
     const size_t rows = static_cast<size_t>(INPUT_BUCKETS) * INPUTS;
     net.ob = static_cast<int>(net.l2b.size());
     const size_t n1 = static_cast<size_t>(net.ob) * L1_SIZE;
