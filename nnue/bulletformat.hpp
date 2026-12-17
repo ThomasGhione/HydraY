@@ -57,24 +57,18 @@ struct BulletRecord {
 static_assert(sizeof(BulletRecord) == 32, "must match bulletformat::ChessBoard");
 static_assert(std::is_trivially_copyable_v<BulletRecord>);
 
-// A packed position waiting for the game outcome: bulletformat stores the
-// result stm-relative, so the stm at record time must survive until game end.
-struct PendingRecord {
-    BulletRecord record;
-    bool blackToMove = false;
-};
-
-// whiteScoreCp is white-relative; the result is filled in at game end.
-[[nodiscard]] inline PendingRecord packPosition(const chess::Board& b, int16_t whiteScoreCp) noexcept {
+// whiteScoreCp is white-relative. bulletformat stores the result stm-relative,
+// so until the game outcome replaces it, result holds 1 when black moves.
+[[nodiscard]] inline BulletRecord packPosition(const chess::Board& b, int16_t whiteScoreCp) noexcept {
     using chess::Board;
-    PendingRecord out;
-    out.blackToMove = (b.getActiveColor() == Board::BLACK);
-    BulletRecord& r = out.record;
-    r.score = out.blackToMove ? static_cast<int16_t>(-whiteScoreCp) : whiteScoreCp;
+    BulletRecord r;
+    const bool blackToMove = (b.getActiveColor() == Board::BLACK);
+    r.result = blackToMove;
+    r.score = blackToMove ? static_cast<int16_t>(-whiteScoreCp) : whiteScoreCp;
     // LERF square l of the stm frame is engine square l ^ 56, or l itself when
     // black moves: that frame is the board mirrored vertically.
     for (int l = 0, idx = 0; l < 64; ++l) {
-        const uint8_t piece = b.get(static_cast<uint8_t>(out.blackToMove ? l : l ^ 56));
+        const uint8_t piece = b.get(static_cast<uint8_t>(blackToMove ? l : l ^ 56));
         if (piece == Board::EMPTY) continue;
         const bool opp = (piece & Board::MASK_COLOR) != b.getActiveColor();
         const int type = (piece & Board::MASK_PIECE_TYPE) - 1;
@@ -83,7 +77,7 @@ struct PendingRecord {
         ++idx;
         if (type == 5) (opp ? r.oppKsq : r.ksq) = static_cast<uint8_t>(opp ? l ^ 56 : l);
     }
-    return out;
+    return r;
 }
 
 // FEN of the stored (stm-frame) position, for eyeball checks in datagen-dump.

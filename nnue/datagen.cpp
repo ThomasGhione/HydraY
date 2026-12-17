@@ -465,7 +465,7 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
     // Same decay a fresh `go` gets: keeps cross-game history learning mild.
     w.runtime.softResetHistory();
 
-    std::vector<PendingRecord> pending;
+    std::vector<BulletRecord> pending;
     pending.reserve(128);
     int winStreak = 0; // plies won for white (> 0) or for black (< 0)
     int drawStreak = 0;
@@ -548,14 +548,9 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
         ++ply;
     }
 
-    std::vector<BulletRecord> flat;
-    flat.reserve(pending.size());
-    for (PendingRecord& p : pending) {
-        p.record.result = static_cast<uint8_t>(p.blackToMove ? 2 - whiteResultX2 : whiteResultX2);
-        flat.push_back(p.record);
-    }
-    if (!flat.empty()) {
-        const WriteStatus status = g_writer.write(flat);
+    for (BulletRecord& r : pending) r.result = static_cast<uint8_t>(r.result != 0 ? 2 - whiteResultX2 : whiteResultX2);
+    if (!pending.empty()) {
+        const WriteStatus status = g_writer.write(pending);
         if (status != WriteStatus::Ok) {
             const uint64_t free = freeBytes();
             // Full disk: pause until the guard sees room again. Anything else stops.
@@ -572,10 +567,10 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
         }
     }
 
-    g_totalPositions.fetch_add(flat.size(), std::memory_order_relaxed);
+    g_totalPositions.fetch_add(pending.size(), std::memory_order_relaxed);
     g_totalGames.fetch_add(1, std::memory_order_relaxed);
     if (endgameSeed) g_totalEndgameSeeded.fetch_add(1, std::memory_order_relaxed);
-    return flat.size();
+    return pending.size();
 }
 
 void workerLoop(int threadId, uint64_t nodesPerMove) {
