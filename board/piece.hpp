@@ -43,20 +43,21 @@ inline constexpr int8_t KING_OFFSET[8][2]   = { {1,1},{1,0},{1,-1},{0,-1},{-1,-1
 inline constexpr int8_t ROOK_DIRS[4][2]     = {{0, -1}, {0, 1}, {1, 0}, {-1, 0}};
 inline constexpr int8_t BISHOP_DIRS[4][2]   = {{1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
 
-// Compile-time LUT factories: fill a [64] table, or a [side][64] one from each
-// side's forward rank step (side 0 = white, -1).
-template<typename Gen>
-constexpr std::array<uint64_t, 64> squareTable(Gen gen) noexcept {
-    std::array<uint64_t, 64> t{};
-    for (int sq = 0; sq < 64; ++sq) t[sq] = gen(sq);
+// Compile-time LUT factory: the N x Rest... table whose entry [i][j]... is
+// gen(i, j, ...), of the type gen returns.
+template<size_t N, size_t... Rest, typename Gen, typename... Idx>
+constexpr auto table(Gen gen, Idx... idx) noexcept {
+    const auto at = [&](int i) {
+        if constexpr (sizeof...(Rest) == 0) return gen(idx..., i);
+        else return table<Rest...>(gen, idx..., i);
+    };
+    std::array<decltype(at(0)), N> t{};
+    for (int i = 0; i < static_cast<int>(N); ++i) t[i] = at(i);
     return t;
 }
-template<typename Gen>
-constexpr std::array<std::array<uint64_t, 64>, 2> sideSquareTable(Gen gen) noexcept {
-    std::array<std::array<uint64_t, 64>, 2> t{};
-    for (int side = 0; side < 2; ++side)
-        for (int sq = 0; sq < 64; ++sq) t[side][sq] = gen(sq, static_cast<int8_t>(side == 0 ? -1 : 1));
-    return t;
+// A [side][64] table from each side's forward rank step (side 0 = white, -1).
+constexpr auto sideSquareTable(auto gen) noexcept {
+    return table<2, 64>([=](int side, int sq) { return gen(sq, static_cast<int8_t>(side == 0 ? -1 : 1)); });
 }
 
 // Classical ray-walk, compile-time table build only: stop at edge or blocker.
@@ -114,7 +115,7 @@ template<bool IsRook>
 struct Slider {
     static constexpr auto& DIRS = IsRook ? ROOK_DIRS : BISHOP_DIRS;
     static constexpr std::array<uint64_t, 64> EMPTY_ATTACKS =
-        squareTable([](int sq) { return slidingAttacks(sq, 0ULL, DIRS); });
+        table<64>([](int sq) { return slidingAttacks(sq, 0ULL, DIRS); });
     static constexpr std::array<MagicParams, 64> PARAMS = [] {
         std::array<MagicParams, 64> params{};
         uint32_t offset = 0;
@@ -168,10 +169,10 @@ constexpr uint64_t stepAttacks(int sq, const int8_t (&offsets)[N][2]) noexcept {
 inline constexpr auto PAWN_ATTACKS = sideSquareTable([](int sq, int8_t dr) { return stepAttacks(sq, {{-1, dr}, {1, dr}}); });
 inline constexpr auto PAWN_SINGLE_PUSH_TARGETS = sideSquareTable([](int sq, int8_t dr) { return stepAttacks(sq, {{0, dr}}); });
 inline constexpr auto PAWN_DOUBLE_PUSH_TARGETS = sideSquareTable([](int sq, int8_t dr) {
-    return chess::rank(sq) == (dr < 0 ? 6 : 1) ? stepAttacks(sq, {{0, static_cast<int8_t>(2 * dr)}}) : 0ULL;
+    return chess::rank(sq) == (dr < 0 ? 6 : 1) ? stepAttacks(sq, {{0, static_cast<int8_t>(2 * dr)}}) : uint64_t{0};
 });
-inline constexpr std::array<uint64_t, 64> KNIGHT_ATTACKS = squareTable([](int sq) { return stepAttacks(sq, KNIGHT_OFFSET); });
-inline constexpr std::array<uint64_t, 64> KING_ATTACKS   = squareTable([](int sq) { return stepAttacks(sq, KING_OFFSET); });
+inline constexpr std::array<uint64_t, 64> KNIGHT_ATTACKS = table<64>([](int sq) { return stepAttacks(sq, KNIGHT_OFFSET); });
+inline constexpr std::array<uint64_t, 64> KING_ATTACKS   = table<64>([](int sq) { return stepAttacks(sq, KING_OFFSET); });
 
 // Forward pushes; the double push only through an empty first square.
 __attribute__((hot, always_inline))

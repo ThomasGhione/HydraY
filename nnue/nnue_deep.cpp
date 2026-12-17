@@ -103,17 +103,12 @@ inline __m256i loadAcc(const int16_t* acc, int j) noexcept {
 // zero-padding slot (HIDDEN / 4) fit in a byte, so emit adds bases as one 64-bit op.
 using NnzIdx = uint8_t;
 static_assert(HIDDEN / 4 <= 255, "group indices must fit in NnzIdx");
-struct NnzTable {
-    NnzIdx idx[256][8];
-    constexpr NnzTable() : idx{} {
-        for (int m = 0; m < 256; ++m) {
-            int c = 0;
-            for (int b = 0; b < 8; ++b)
-                if ((m & (1 << b)) != 0) idx[m][c++] = static_cast<NnzIdx>(b);
-        }
-    }
-};
-inline constexpr NnzTable NNZ{};
+inline constexpr auto NNZ = pieces::table<256>([](int m) {
+    std::array<NnzIdx, 8> idx{};
+    for (int b = 0, c = 0; b < 8; ++b)
+        if ((m & (1 << b)) != 0) idx[c++] = static_cast<NnzIdx>(b);
+    return idx;
+});
 
 // SCReLU + l2w elementwise products over all L1_SIZE outputs, then exact
 // sequential summation in order 0..L1_SIZE-1 so the result stays bit-identical
@@ -285,10 +280,10 @@ int32_t forwardSimd(const NetworkDeep& net,
             const unsigned mask =
                 static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
                     _mm256_cmpeq_epi32(v, zero)))) ^ 0xFFu;
-            // Each byte of NNZ.idx[mask] is <= 7 and base byte is <= HIDDEN/4 - 8 <= 247,
+            // Each byte of NNZ[mask] is <= 7 and base byte is <= HIDDEN/4 - 8 <= 247,
             // so the 8 byte additions never carry across lanes.
             uint64_t packed;
-            std::memcpy(&packed, NNZ.idx[mask], sizeof(packed));
+            std::memcpy(&packed, NNZ[mask].data(), sizeof(packed));
             packed += base;
             std::memcpy(nnz + count, &packed, sizeof(packed));
             count += __builtin_popcount(mask);

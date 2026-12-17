@@ -27,28 +27,21 @@ namespace {
 // The castling rights a move from or to each square keeps: moving the king or
 // a rook off its home square, or capturing on a rook's home square, gives the
 // matching rights up.
-constexpr std::array<uint8_t, 64> CASTLING_KEEP = [] {
-    std::array<uint8_t, 64> keep{};
-    keep.fill(Board::CASTLING_RIGHTS_ALL);
-    for (int right = 0; right < 4; ++right) {
-        keep[Board::CASTLINGS[right].king] &= static_cast<uint8_t>(~(1 << right));
-        keep[Board::CASTLINGS[right].rook] &= static_cast<uint8_t>(~(1 << right));
-    }
+constexpr auto CASTLING_KEEP = pieces::table<64>([](int sq) {
+    uint8_t keep = Board::CASTLING_RIGHTS_ALL;
+    for (int right = 0; right < 4; ++right)
+        if (Board::CASTLINGS[right].king == sq || Board::CASTLINGS[right].rook == sq) keep &= static_cast<uint8_t>(~(1 << right));
     return keep;
-}();
+});
 
 // BEYOND_BY_SQ[b][a]: the squares past b on the line from a through b, 0 when
 // the two are not aligned: what b, as the only blocker, takes off a's rays.
 // Indexed by b first so emitThreatDeltas walks a single 512-byte slice for
 // fixed sq instead of striding 512 bytes per slider.
-constexpr std::array<std::array<uint64_t, 64>, 64> BEYOND_BY_SQ = [] {
-    std::array<std::array<uint64_t, 64>, 64> lut{};
-    for (int a = 0; a < 64; ++a)
-        for (int b = 0; b < 64; ++b)
-            for (const auto dirs : {pieces::ROOK_DIRS, pieces::BISHOP_DIRS})
-                lut[b][a] |= pieces::slidingAttacks(a, 0ULL, dirs) & ~pieces::slidingAttacks(a, 1ULL << b, dirs);
-    return lut;
-}();
+constexpr auto BEYOND_BY_SQ = pieces::table<64, 64>([](int b, int a) {
+    const auto beyond = [&](auto dirs) { return pieces::slidingAttacks(a, 0ULL, dirs) & ~pieces::slidingAttacks(a, 1ULL << b, dirs); };
+    return beyond(pieces::ROOK_DIRS) | beyond(pieces::BISHOP_DIRS);
+});
 
 } // namespace
 

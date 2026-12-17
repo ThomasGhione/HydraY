@@ -108,18 +108,14 @@ public:
         Square king, kingTo, rook, rookTo;
         uint64_t between, kingPath;
     };
-    static constexpr std::array<Castling, 4> CASTLINGS = [] {
-        std::array<Castling, 4> all{};
-        for (int right = 0; right < 4; ++right) {
-            const int king = right < 2 ? 60 : 4, dir = (right & 1) ? -1 : 1;   // e1 or e8; queenside is west
-            const int rook = dir > 0 ? king + 3 : king - 4;
-            Castling& c = all[right];
-            c = {Square(king), Square(king + 2 * dir), Square(rook), Square(king + dir), 0, 0};
-            for (int sq = std::min(king, rook) + 1; sq < std::max(king, rook); ++sq) c.between |= 1ULL << sq;
-            for (int step = 0; step <= 2; ++step) c.kingPath |= 1ULL << (king + step * dir);
-        }
-        return all;
-    }();
+    static constexpr auto CASTLINGS = pieces::table<4>([](int right) {
+        const int king = right < 2 ? 60 : 4, dir = (right & 1) ? -1 : 1;   // e1 or e8; queenside is west
+        const int rook = dir > 0 ? king + 3 : king - 4;
+        Castling c{Square(king), Square(king + 2 * dir), Square(rook), Square(king + dir), 0, 0};
+        for (int sq = std::min(king, rook) + 1; sq < std::max(king, rook); ++sq) c.between |= 1ULL << sq;
+        for (int step = 0; step <= 2; ++step) c.kingPath |= 1ULL << (king + step * dir);
+        return c;
+    });
     // The castling whose king lands on kingTo: g1, c1, g8 or c8.
     static constexpr const Castling& castlingTo(Square kingTo) noexcept {
         return CASTLINGS[2 * (rank(kingTo) == 0) + (file(kingTo) == 2)];

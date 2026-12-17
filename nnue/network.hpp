@@ -41,6 +41,8 @@
 #include <array>
 #include <cstdint>
 
+#include "../board/piece.hpp"
+
 namespace NNUE {
 
 inline constexpr int INPUTS = 768;
@@ -60,11 +62,9 @@ inline constexpr uint8_t BUCKET_LAYOUT[32] = {
     3, 3, 3, 3,
 };
 // Expanded to the 64 LERF squares as bullet's ChessBucketsMirrored::new does.
-inline constexpr std::array<uint8_t, 64> KING_BUCKET_MAP = [] {
-    std::array<uint8_t, 64> map{};
-    for (int sq = 0; sq < 64; ++sq) map[sq] = BUCKET_LAYOUT[(sq / 8) * 4 + (sq % 8 < 4 ? sq % 8 : 7 - sq % 8)];
-    return map;
-}();
+inline constexpr auto KING_BUCKET_MAP = pieces::table<64>([](int sq) {
+    return BUCKET_LAYOUT[(sq / 8) * 4 + (sq % 8 < 4 ? sq % 8 : 7 - sq % 8)];
+});
 
 // Feature base (= 768 * bucket) and file-flip mask for a perspective whose
 // own king, seen from that perspective, sits on `lerfKsq`.

@@ -26,15 +26,13 @@ namespace {
 using chess::Board;
 
 // Squares strictly between two aligned squares, 0 when they are not aligned.
-constexpr std::array<std::array<uint64_t, 64>, 64> BETWEEN = [] {
-    std::array<std::array<uint64_t, 64>, 64> lut{};
-    for (int a = 0; a < 64; ++a)
-        for (int b = 0; b < 64; ++b)
-            for (const auto dirs : {pieces::ROOK_DIRS, pieces::BISHOP_DIRS})
-                if (pieces::slidingAttacks(a, 0ULL, dirs) & (1ULL << b))
-                    lut[a][b] = pieces::slidingAttacks(a, 1ULL << b, dirs) & pieces::slidingAttacks(b, 1ULL << a, dirs);
-    return lut;
-}();
+constexpr auto BETWEEN = pieces::table<64, 64>([](int a, int b) {
+    const auto between = [&](auto dirs) {
+        return (pieces::slidingAttacks(a, 0ULL, dirs) >> b & 1)
+            ? pieces::slidingAttacks(a, 1ULL << b, dirs) & pieces::slidingAttacks(b, 1ULL << a, dirs) : uint64_t{0};
+    };
+    return between(pieces::ROOK_DIRS) | between(pieces::BISHOP_DIRS);
+});
 
 // The side to move's bitboards, occupancy and en-passant square, gathered once.
 template<bool IsWhite>

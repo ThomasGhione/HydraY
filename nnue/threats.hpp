@@ -59,12 +59,7 @@ constexpr uint64_t emptyBoardAttacks(int piece, int sq) noexcept {
     }
 }
 
-inline constexpr auto EMPTY_BOARD_ATTACKS = [] {
-    std::array<std::array<uint64_t, 64>, 12> table{};
-    for (int piece = 0; piece < 12; ++piece)
-        for (int sq = 0; sq < 64; ++sq) table[piece][sq] = emptyBoardAttacks(piece, sq);
-    return table;
-}();
+inline constexpr auto EMPTY_BOARD_ATTACKS = pieces::table<12, 64>(emptyBoardAttacks);
 
 // King on king, checks (* -> opp K), and the pairs where the victim always attacks back.
 constexpr bool pairIsFeature(int a, int v) noexcept {
@@ -141,29 +136,20 @@ constexpr bool tryIndex(int a, int from, int v, int to, uint32_t& out) noexcept 
 } // namespace threats
 
 // [perspective][Board piece] -> relative piece 0-11.
-inline constexpr std::array<std::array<uint8_t, 16>, 2> REL_PIECE = [] {
-    std::array<std::array<uint8_t, 16>, 2> t{};
-    for (int p = 0; p < 2; ++p)
-        for (int pc = 0; pc < 16; ++pc)
-            if ((pc & 0x7) >= 1 && (pc & 0x7) <= 6)
-                t[p][pc] = static_cast<uint8_t>((((pc & 0x8) == 0) != (p == 1)) * 6 + (pc & 0x7) - 1);
-    return t;
-}();
+inline constexpr auto REL_PIECE = pieces::table<2, 16>([](int p, int pc) {
+    const bool isPiece = (pc & 0x7) >= 1 && (pc & 0x7) <= 6;
+    return static_cast<uint8_t>(isPiece ? (((pc & 0x8) == 0) != (p == 1)) * 6 + (pc & 0x7) - 1 : 0);
+});
 
 // Both perspectives' pair bases by Board attacker and victim, perspective 1 in
 // the high half.
-inline constexpr std::array<std::array<uint32_t, 16>, 16> BOTH_PAIR_BASE = [] {
-    std::array<std::array<uint32_t, 16>, 16> b{};
-    for (int a = 0; a < 16; ++a)
-        for (int v = 0; v < 16; ++v) {
-            const bool pieces = (a & 0x7) >= 1 && (a & 0x7) <= 6 && (v & 0x7) >= 1 && (v & 0x7) <= 6;
-            const auto base = [&](int p) -> uint32_t {
-                return pieces ? threats::TABLE.pairBase[REL_PIECE[p][a]][REL_PIECE[p][v]] : threats::INVALID_PAIR_BASE;
-            };
-            b[a][v] = base(0) | (base(1) << 16);
-        }
-    return b;
-}();
+inline constexpr auto BOTH_PAIR_BASE = pieces::table<16, 16>([](int a, int v) {
+    const bool isPair = (a & 0x7) >= 1 && (a & 0x7) <= 6 && (v & 0x7) >= 1 && (v & 0x7) <= 6;
+    const auto base = [&](int p) -> uint32_t {
+        return isPair ? threats::TABLE.pairBase[REL_PIECE[p][a]][REL_PIECE[p][v]] : threats::INVALID_PAIR_BASE;
+    };
+    return base(0) | (base(1) << 16);
+});
 
 // Whether attacker and victim pieces (Board encoding: bit 3 = colour, bits
 // 0-2 = 1-6) can form a feature: then they have a pair base, in either view.
