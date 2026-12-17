@@ -193,23 +193,53 @@ struct alignas(64) Accumulator {
             }
     }
 #else
-    // x +/-= the same tile of an i8 threat row. With intrinsics because GCC
-    // does not vectorise this widening inside the loop over the rows.
-    template<bool Add, int N>
-    __attribute__((always_inline))
-    static inline void applyThreatTile(int16_t (&x)[N], const int8_t* __restrict row) noexcept {
 #if defined(__SSE4_1__)
-        for (int i = 0; i < N; i += 8) {
-            auto* at = reinterpret_cast<__m128i*>(x + i);
-            const __m128i w = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + i)));
-            const __m128i v = _mm_loadu_si128(at);
-            _mm_storeu_si128(at, Add ? _mm_add_epi16(v, w) : _mm_sub_epi16(v, w));
-        }
+    // row = src - psub + padd - tsub + tadd (row may be src), a tile of 64
+    // lanes at a time in eight registers while every row is added in. Threat
+    // rows are i8: two at once, their bytes are interleaved and each pair is
+    // added with maddubs against ones, one shuffle per two rows. Not with
+    // clang: without VEX the extra moves make it slower than widening each row.
+    __attribute__((always_inline))
+    static inline void applyTiles(int16_t* row, const int16_t* src, const int16_t* const* psub, int ns,
+                                  const int16_t* const* padd, int na, const int8_t* const* tsub, int tns,
+                                  const int8_t* const* tadd, int tna) noexcept {
+        constexpr int TILE = 64, V = TILE / 8;
+        static_assert(HIDDEN % TILE == 0);
+#if defined(__clang__)
+        constexpr bool paired = false;
 #else
-        for (int i = 0; i < N; ++i) x[i] = static_cast<int16_t>(Add ? x[i] + row[i] : x[i] - row[i]);
+        constexpr bool paired = true;
 #endif
+        const __m128i ones = _mm_set1_epi8(1);
+        const auto ld = [](const void* at) noexcept { return _mm_loadu_si128(static_cast<const __m128i*>(at)); };
+        for (int b = 0; b < HIDDEN; b += TILE) {
+            __m128i x[V];
+            for (int j = 0; j < V; ++j) x[j] = ld(src + b + 8 * j);
+            for (int k = 0; k < ns; ++k)
+                for (int j = 0; j < V; ++j) x[j] = _mm_sub_epi16(x[j], ld(psub[k] + b + 8 * j));
+            for (int k = 0; k < na; ++k)
+                for (int j = 0; j < V; ++j) x[j] = _mm_add_epi16(x[j], ld(padd[k] + b + 8 * j));
+            const auto threats = [&]<bool Add>(const int8_t* const* rows, int n) noexcept {
+                const auto acc = [](__m128i v, __m128i w) noexcept { return Add ? _mm_add_epi16(v, w) : _mm_sub_epi16(v, w); };
+                int k = 0;
+                if constexpr (paired) {
+                    for (; k + 1 < n; k += 2)
+                        for (int j = 0; j < V; j += 2) {
+                            const __m128i w0 = ld(rows[k] + b + 8 * j), w1 = ld(rows[k + 1] + b + 8 * j);
+                            x[j] = acc(x[j], _mm_maddubs_epi16(ones, _mm_unpacklo_epi8(w0, w1)));
+                            x[j + 1] = acc(x[j + 1], _mm_maddubs_epi16(ones, _mm_unpackhi_epi8(w0, w1)));
+                        }
+                }
+                for (; k < n; ++k)
+                    for (int j = 0; j < V; ++j)
+                        x[j] = acc(x[j], _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(rows[k] + b + 8 * j))));
+            };
+            threats.template operator()<false>(tsub, tns);
+            threats.template operator()<true>(tadd, tna);
+            for (int j = 0; j < V; ++j) _mm_storeu_si128(reinterpret_cast<__m128i*>(row + b + 8 * j), x[j]);
+        }
     }
-
+#else
     // row = src - psub + padd - tsub + tadd (row may be src), one tile at a
     // time: the compiler vectorises the loop over a tile, not the one over the rows.
     __attribute__((always_inline))
@@ -225,11 +255,14 @@ struct alignas(64) Accumulator {
                 for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - psub[k][b + i]);
             for (int k = 0; k < na; ++k)
                 for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + padd[k][b + i]);
-            for (int k = 0; k < tns; ++k) applyThreatTile<false>(x, tsub[k] + b);
-            for (int k = 0; k < tna; ++k) applyThreatTile<true>(x, tadd[k] + b);
+            for (int k = 0; k < tns; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - tsub[k][b + i]);
+            for (int k = 0; k < tna; ++k)
+                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + tadd[k][b + i]);
             for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
         }
     }
+#endif
 #endif
 
     // row += add - sub over rows of i16 piece weights. Any number of rows
