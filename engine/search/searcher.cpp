@@ -476,10 +476,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             }
             reduction = std::clamp(reduction, 1, childDepth - 1);
             const int reducedDepth = std::max(1, childDepth - reduction);
-            if constexpr (kSearchStats) {
-                ++gSearchStats.lmrSearches;
-                gSearchStats.lmrReductionSum += static_cast<uint64_t>(childDepth - reducedDepth);
-            }
+            if constexpr (kSearchStats) tally(&SearchStats::lmrSearches, 1, &SearchStats::lmrReductionSum, childDepth - reducedDepth);
             score = search(reducedDepth, alpha, scoutBeta, true);
             if (score > alpha) {
                 if constexpr (kSearchStats) ++gSearchStats.lmrResearches;
@@ -515,11 +512,8 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         }
         alpha = std::max(alpha, score);
         if (best < beta) continue;
-        if constexpr (kSearchStats) {
-            ++gSearchStats.cutNodes;
-            if (moveIndex == 0) ++gSearchStats.cutFirst;
-            gSearchStats.cutIndexSum += static_cast<uint64_t>(moveIndex);
-        }
+        if constexpr (kSearchStats)
+            tally(&SearchStats::cutNodes, 1, &SearchStats::cutFirst, moveIndex == 0, &SearchStats::cutIndexSum, moveIndex);
 
         if (allowHeuristicUpdates) {
             const int32_t bonus = (ctx.depth + 1) * (ctx.depth + 1) * HIST_BONUS_PCT / 100;
@@ -563,9 +557,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         break;
     }
 
-    if constexpr (kSearchStats) {
-        if (searchedAnyMove && best < beta) ++gSearchStats.noCutNodes;
-    }
+    if constexpr (kSearchStats) tally(&SearchStats::noCutNodes, searchedAnyMove && best < beta);
     // An abort before any move was searched leaves only the static eval.
     return {bestMove, (!searchedAnyMove && runtime.isInterrupted()) ? ctx.staticEval : best, prunedAny};
 }
@@ -596,10 +588,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     // singular-extension gate and the hash move. The stored score is rebased to
     // this ply before the window test.
     const TT::ProbeResult tte = tt.probeEntry(hashKey);
-    if constexpr (kSearchStats) {
-        ++gSearchStats.ttProbes;
-        if (tte.hit) ++gSearchStats.ttHits;
-    }
+    if constexpr (kSearchStats) tally(&SearchStats::ttProbes, 1, &SearchStats::ttHits, tte.hit);
     if (!hasExcludedMove && tte.hit && tte.depth >= std::min(depth, static_cast<int>(TT::Entry::MAX_DEPTH))) {
         const int32_t ttScore = scoreFromTT(tte.score, ply);
         if (ttBoundCutoff(tte.flag, ttScore, alpha, beta)) {

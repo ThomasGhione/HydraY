@@ -47,3 +47,11 @@ struct SearchStats {
 
 // One set per search thread; the report covers the main thread only.
 inline thread_local SearchStats gSearchStats{};
+
+// Adds each n (1 unless given) to its counter, so that one statement counts
+// several: if constexpr (kSearchStats) tally(&SearchStats::a, 1, &SearchStats::b, x).
+template<typename... More>
+inline void tally(uint64_t SearchStats::* counter, uint64_t n = 1, More... more) noexcept {
+    gSearchStats.*counter += n;
+    if constexpr (sizeof...(more) > 0) tally(more...);
+}
