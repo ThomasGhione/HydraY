@@ -418,36 +418,29 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
     }
 #endif
 
-    // Derived, not read from the file.
+    // Derived, not read from the file: l1wT holds l1w by GROUP OF FOUR INPUTS
+    // instead of by output, so the sparse loop finds everything a group needs
+    // in contiguous bytes. slot(o, k) is where output o's weight for input k
+    // of a group goes, neuron(pos) the source of pairwise position pos.
 #if !defined(__AVX2__)
-    // l1wT as forwardSse reads it: for each group of four inputs, two tables of
-    // 16 outputs x 2 weights, one per pair of inputs.
-    for (int b = 0; b < OUTPUT_BUCKETS; ++b)
-        for (int g = 0; g < HIDDEN / 4; ++g)
-            for (int o = 0; o < L1_SIZE; ++o)
-                for (int k = 0; k < 4; ++k)
-                    net.l1wT[b][g][(k / 2) * 2 * L1_SIZE + 2 * o + k % 2] = net.l1w[b][o][4 * g + k];
+    // As forwardSse reads it: two tables of 16 outputs x 2 weights, one per pair of inputs.
+    const auto slot = [](int o, int k) { return (k / 2) * 2 * L1_SIZE + 2 * o + k % 2; };
+    const auto neuron = [](int pos) { return pos; };
 #else
-    // l1wT: the same weights, indexed by GROUP OF FOUR INPUTS instead of by
-    // output, so the sparse loop finds everything a group needs in 64
-    // contiguous bytes. The two halves of those 64 bytes are the two vpdpbusd
-    // operands: outputs 0-7 and outputs 8-15.
-    //
-    // PACKUS_MAP maps the position within the 32-wide block that the pairwise
-    // pass writes to the originating neuron. Absorbing packus's lane swap here
-    // is free and removes one vpermq per 32 outputs from the hot loop.
+    // 64 bytes per group, whose two halves are the two vpdpbusd operands:
+    // outputs 0-7 and outputs 8-15. PACKUS_MAP maps the position within the
+    // 32-wide block that the pairwise pass writes to the originating neuron.
+    // Absorbing packus's lane swap here is free and removes one vpermq per 32
+    // outputs from the hot loop.
+    const auto slot = [](int o, int k) { return (o & 7) * 4 + k + (o < 8 ? 0 : 32); };
+    const auto neuron = [](int pos) { return (pos & ~31) + PACKUS_MAP[pos & 31]; };
     for (int b = 0; b < OUTPUT_BUCKETS; ++b)
         std::memset(net.l1wT[b][HIDDEN / 4], 0, sizeof(net.l1wT[b][HIDDEN / 4]));
+#endif
     for (int b = 0; b < OUTPUT_BUCKETS; ++b)
         for (int g = 0; g < HIDDEN / 4; ++g)
             for (int o = 0; o < L1_SIZE; ++o)
-                for (int k = 0; k < 4; ++k) {
-                    const int pos   = 4 * g + k;                       // position in the pairwise output
-                    const int block = pos & ~31;                       // 32-wide block
-                    const int src   = block + PACKUS_MAP[pos - block]; // source neuron
-                    net.l1wT[b][g][(o & 7) * 4 + k + (o < 8 ? 0 : 32)] = net.l1w[b][o][src];
-                }
-#endif
+                for (int k = 0; k < 4; ++k) net.l1wT[b][g][slot(o, k)] = net.l1w[b][o][neuron(4 * g + k)];
     return true;
 }
 
