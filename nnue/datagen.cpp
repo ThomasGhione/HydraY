@@ -302,19 +302,14 @@ private:
     // The manifest goes down before the rename: a sealed .bin always has one.
     bool seal(const std::string& settingsObject) {
         out_.close();
-        const std::string sealedAt = std::format("{:%Y-%m-%dT%H:%M:%SZ}",
-            std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
         // settingsObject is "{...}": the shard fields go in front of its keys.
-        const std::string body = settingsObject.size() > 2
-            ? "," + settingsObject.substr(1, settingsObject.find_last_of('}') - 1)
-            : std::string();
-        const std::string manifest = "{\n  \"shard\": "
-            + jsonString(std::filesystem::path(sealedPath()).filename().string())
-            + ",\n  \"positions\": " + std::to_string(inShard_)
-            + ",\n  \"bytes\": " + std::to_string(inShard_ * sizeof(BulletRecord))
-            + ",\n  \"format\": \"bulletformat\""
-            + ",\n  \"sealed_utc\": " + jsonString(sealedAt)
-            + (settingsObject.size() > 2 ? body : ",\n  \"settings\": \"unknown\"\n") + "}\n";
+        const std::string manifest = std::format(
+            "{{\n  \"shard\": {},\n  \"positions\": {},\n  \"bytes\": {},\n  \"format\": \"bulletformat\""
+            ",\n  \"sealed_utc\": \"{:%Y-%m-%dT%H:%M:%SZ}\"{}}}\n",
+            jsonString(std::filesystem::path(sealedPath()).filename().string()), inShard_, inShard_ * sizeof(BulletRecord),
+            std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),
+            settingsObject.size() > 2 ? "," + settingsObject.substr(1, settingsObject.find_last_of('}') - 1)
+                                      : std::string(",\n  \"settings\": \"unknown\"\n"));
         std::error_code ec;
         if (!writeWholeFile(manifestPath(), manifest)) {
             std::cerr << "datagen: cannot write " << manifestPath() << "\n";
@@ -399,8 +394,7 @@ std::string randomEndgameFen(std::mt19937_64& rng) {
             const char piece = POOL[rng() % static_cast<uint64_t>(POOL_SIZE)];
             const bool white = lopsided ? strongIsWhite : ((rng() & 1) != 0);
             // Pawns cannot stand on the first or last rank.
-            const int lo = (piece == 'P') ? 8 : 0;
-            const int hi = (piece == 'P') ? 56 : 64;
+            const int lo = (piece == 'P') ? 8 : 0, hi = 64 - lo;
             for (int probe = 0; probe < 32; ++probe) {
                 const int s = lo + static_cast<int>(rng() % static_cast<uint64_t>(hi - lo));
                 if (sq[static_cast<size_t>(s)] != '.') continue;
@@ -840,18 +834,14 @@ int runDatagen(int argc, char* argv[]) {
     g_minFreeBytes = opts.minFreeGb << 30;
     const std::string machine = opts.machine.empty() ? hostName() : opts.machine;
     // One "key": value per line; the shard fields are added at the seal.
-    const std::string settings =
-          "  \"prefix\": " + jsonString(std::filesystem::path(opts.outPrefix).filename().string())
-        + ",\n  \"machine\": " + jsonString(machine)
-        + ",\n  \"build\": " + jsonString(opts.build)
-        + ",\n  \"net\": " + jsonString(opts.netPath != nullptr ? opts.netPath : "embedded")
-        + ",\n  \"net_fnv1a64\": " + jsonString(netFingerprint(opts.netPath))
-        + ",\n  \"nodes_per_move\": " + std::to_string(opts.nodesPerMove)
-        + ",\n  \"start\": " + jsonString(g_chess324 ? "chess324" : "standard")
-        + ",\n  \"eg_every\": " + std::to_string(g_endgameSeedEvery)
-        + ",\n  \"syzygy_men\": " + std::to_string(tbOn ? g_syzygy.maxPieces() : 0)
-        + ",\n  \"draw_adj_cp\": " + std::to_string(DRAW_ADJ_CP)
-        + ",\n  \"seed\": " + std::to_string(g_benchSeed);
+    const std::string settings = std::format(
+        "  \"prefix\": {},\n  \"machine\": {},\n  \"build\": {},\n  \"net\": {},\n  \"net_fnv1a64\": \"{}\",\n"
+        "  \"nodes_per_move\": {},\n  \"start\": \"{}\",\n  \"eg_every\": {},\n  \"syzygy_men\": {},\n"
+        "  \"draw_adj_cp\": {},\n  \"seed\": {}",
+        jsonString(std::filesystem::path(opts.outPrefix).filename().string()), jsonString(machine),
+        jsonString(opts.build), jsonString(opts.netPath != nullptr ? opts.netPath : "embedded"),
+        netFingerprint(opts.netPath), opts.nodesPerMove, g_chess324 ? "chess324" : "standard", g_endgameSeedEvery,
+        tbOn ? g_syzygy.maxPieces() : 0, DRAW_ADJ_CP, g_benchSeed);
     if (!g_writer.open(opts.outPrefix, opts.shardSize, settings, opts.firstShard)) return 1;
 
     const bool everyGame = g_endgameSeedEvery == 1;

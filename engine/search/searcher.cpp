@@ -1064,12 +1064,10 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
     // Counters are per thread: only the main thread reports its own.
     if constexpr (kSearchStats) if (!runtime.isHelper) {
         const SearchStats& st = gSearchStats;
-        const auto pct = [](uint64_t x, uint64_t y) {
-            return y ? std::to_string(static_cast<double>(x) * 100.0 / static_cast<double>(y)).substr(0, 5) : std::string("-");
+        const auto avg = [](uint64_t x, uint64_t y, double scale = 1.0) {
+            return y ? std::to_string(static_cast<double>(x) * scale / static_cast<double>(y)).substr(0, 5) : std::string("-");
         };
-        const auto avg = [](uint64_t x, uint64_t y) {
-            return y ? std::to_string(static_cast<double>(x) / static_cast<double>(y)).substr(0, 5) : std::string("-");
-        };
+        const auto pct = [&](uint64_t x, uint64_t y) { return avg(x, y, 100.0); };
         const uint64_t all = st.mainNodes + st.qNodes;
         uci::emit(std::format("info string stats nodes main {} q {} qshare {}%\n"
                               "info string stats tt probes {} hit {}% cut {}%\n"
