@@ -117,8 +117,8 @@ inline NormPos recordToNormPos(const Record& r) noexcept {
     out.usBase   = kingFeatureBase(r.ksq);
     out.themFlip = kingFlip(r.oppKsq);
     out.themBase = kingFeatureBase(r.oppKsq);
-    for (uint64_t occ = r.occ; occ != 0 && out.count < 32; ) {
-        const int sq = pieces::popLSB(occ);
+    for (const int sq : pieces::bits(r.occ)) {
+        if (out.count >= 32) break;
         const uint8_t nibble = (r.pcs[out.count / 2] >> (4 * (out.count & 1))) & 0xF;
         out.pieces[out.count++] = {static_cast<uint8_t>(nibble & 7), (nibble & 8) != 0, static_cast<uint8_t>(sq)};
     }
@@ -197,8 +197,7 @@ inline void addRow(int16_t* __restrict dst, const W* __restrict w) noexcept {
 inline void addThreatPerspective(const uint8_t* board, uint64_t occ, uint8_t sqView, uint8_t pieceView,
                                  const int8_t* rawL0t, int16_t* __restrict acc) noexcept {
     const auto& rowPairs = threats::TABLE.pairBase[pieceView];
-    for (uint64_t victims = pieceAttacksLerf(pieceView, sqView, occ) & occ; victims != 0; ) {
-        const int to = pieces::popLSB(victims);
+    for (const int to : pieces::bits(pieceAttacksLerf(pieceView, sqView, occ) & occ)) {
         uint32_t feat = 0;
         const uint16_t base = rowPairs[board[to]];
         if (base != threats::INVALID_PAIR_BASE && threats::tryIndexBase(base + sqView, to, feat))

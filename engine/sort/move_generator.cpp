@@ -67,8 +67,7 @@ __attribute__((always_inline))
 inline void appendPawnTargets(const Board& b, MoveList& moves, int from, uint64_t targets,
                               chess::Square enPassant) noexcept {
     constexpr uint8_t pawnPiece = Board::PAWN | (IsWhite ? Board::WHITE : Board::BLACK);
-    while (targets) {
-        const int to = pieces::popLSB(targets);
+    for (const int to : pieces::bits(targets)) {
         if constexpr (!CanPromote) {
             if (chess::isValidSquare(enPassant) && to == enPassant && chess::file(to) != chess::file(from)
                 && !b.kingSafeAfter(!IsWhite, from, to, 1ULL << Board::enPassantVictim(pawnPiece, to))) continue;
@@ -87,9 +86,7 @@ inline void appendPawnMoves(const Board& b, MoveList& moves, const SideView<IsWh
                             uint64_t evasionMask, uint64_t pinnedMask, const uint64_t* pinRays) noexcept {
     constexpr int push = IsWhite ? -8 : 8;
     constexpr int prePromoRank = IsWhite ? 1 : 6;
-    uint64_t pawns = v.pawns;
-    while (pawns) {
-        const int from = pieces::popLSB(pawns);
+    for (const int from : pieces::bits(v.pawns)) {
         const uint64_t attacks = pieces::PAWN_ATTACKS[v.side][from];
         uint64_t mask = attacks & v.oppOcc;
         const bool isPrePromo = chess::rank(from) == prePromoRank;
@@ -114,16 +111,13 @@ __attribute__((always_inline))
 inline void appendPieceMoves(chess::Move*& out, uint64_t movers, uint64_t occ, uint64_t targets,
                              [[maybe_unused]] uint64_t pinnedMask,
                              [[maybe_unused]] const uint64_t* pinRays) noexcept {
-    while (movers) {
-        const int from = pieces::popLSB(movers);
+    for (const int from : pieces::bits(movers)) {
         uint64_t mask = pieces::generateMovesByType<PieceType>(from, occ) & targets;
         if constexpr (HasPins) {
             if (pinnedMask & (1ULL << from)) mask &= pinRays[from];
         }
-        while (mask) {
-            *out++ = chess::Move{static_cast<chess::Square>(from),
-                                 static_cast<chess::Square>(pieces::popLSB(mask)), 0};
-        }
+        for (const int to : pieces::bits(mask))
+            *out++ = chess::Move{static_cast<chess::Square>(from), static_cast<chess::Square>(to), 0};
     }
 }
 
@@ -157,8 +151,7 @@ uint64_t computePinRays(const Board& b, int kingSq, uint64_t ownNonKing, uint64_
     const uint64_t occWithoutOwn = occ ^ ownNonKing;
     uint64_t pinnedMask = 0ULL;
     const auto addPins = [&](uint64_t pinners) noexcept {
-        while (pinners) {
-            const int pinnerSq = pieces::popLSB(pinners);
+        for (const int pinnerSq : pieces::bits(pinners)) {
             const uint64_t blockers = BETWEEN[kingSq][pinnerSq] & ownNonKing;
             if (blockers && !(blockers & (blockers - 1))) {
                 pinnedMask |= blockers;
@@ -190,7 +183,7 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
             // Two or more king steps: one attack map is cheaper than a scan per
             // step. Our king is off the board, so a slider's ray runs on past it.
             mask &= ~b.attackedBy(v.side ^ 1, v.occ ^ v.kings);
-            while (mask) moves.emplace_back(kingFrom, pieces::popLSB(mask));
+            for (const int to : pieces::bits(mask)) moves.emplace_back(kingFrom, to);
         } else if (mask) {
             const int to = std::countr_zero(mask);
             if (b.kingSafeAfter(v.side, kingFrom, to, 1ULL << to)) moves.emplace_back(kingFrom, to);
@@ -215,9 +208,7 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
 
     if constexpr (Tactical) {
         // A king cannot be pinned, but it may not capture a defended piece.
-        uint64_t kingCaptures = pieces::KING_ATTACKS[kingFrom] & v.oppOcc;
-        while (kingCaptures) {
-            const int to = pieces::popLSB(kingCaptures);
+        for (const int to : pieces::bits(pieces::KING_ATTACKS[kingFrom] & v.oppOcc)) {
             if (b.kingSafeAfter(v.side, kingFrom, to, 1ULL << to)) moves.emplace_back(kingFrom, to);
         }
     }

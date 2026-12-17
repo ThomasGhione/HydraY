@@ -22,6 +22,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <iterator>
 
 #include "coords.hpp"
 
@@ -31,12 +32,18 @@
 
 namespace pieces {
 
-// Pops and returns the index of the least-significant set bit.
-constexpr int popLSB(uint64_t& bb) noexcept {
-    const int idx = std::countr_zero(bb);
-    bb &= bb - 1;
-    return idx;
-}
+// The set squares of a bitboard, lowest first: for (int sq : bits(bb)).
+struct bits {
+    uint64_t bb;
+    struct iterator {
+        uint64_t bb;
+        constexpr int operator*() const noexcept { return std::countr_zero(bb); }
+        constexpr iterator& operator++() noexcept { bb &= bb - 1; return *this; }
+        constexpr bool operator!=(std::default_sentinel_t) const noexcept { return bb != 0; }
+    };
+    constexpr iterator begin() const noexcept { return {bb}; }
+    constexpr std::default_sentinel_t end() const noexcept { return {}; }
+};
 
 inline constexpr int8_t KNIGHT_OFFSET[8][2] = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} };
 inline constexpr int8_t KING_OFFSET[8][2]   = { {1,1},{1,0},{1,-1},{0,-1},{-1,-1},{-1,0},{-1,1},{0,1} };
@@ -100,10 +107,8 @@ inline uint32_t sliderIndex(uint64_t occ, const MagicParams& p) noexcept {
 // The i-th occupancy subset of `mask` (i in [0, 2^popcount(mask))).
 constexpr uint64_t occupancySubset(int i, uint64_t mask) noexcept {
     uint64_t occ = 0ULL;
-    for (int b = 0; mask; ++b) {
-        const int sq = popLSB(mask);
-        if (i & (1 << b)) occ |= 1ULL << sq;
-    }
+    for (int b = 0; const int sq : bits(mask))
+        if (i & (1 << b++)) occ |= 1ULL << sq;
     return occ;
 }
 

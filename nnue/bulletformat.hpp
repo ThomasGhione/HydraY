@@ -85,9 +85,9 @@ static_assert(std::is_trivially_copyable_v<BulletRecord>);
 [[nodiscard]] inline std::string recordToFen(const BulletRecord& r) {
     std::array<char, 64> squares;
     squares.fill('.');
-    uint64_t occ = r.occ;
-    for (int idx = 0; occ != 0; ++idx) {
-        squares[pieces::popLSB(occ) ^ 56] = "PNBRQK??pnbrqk??"[(r.pcs[idx / 2] >> (4 * (idx & 1))) & 0xF];
+    for (int idx = 0; const int sq : pieces::bits(r.occ)) {
+        squares[sq ^ 56] = "PNBRQK??pnbrqk??"[(r.pcs[idx / 2] >> (4 * (idx & 1))) & 0xF];
+        ++idx;
     }
     return chess::placementFen(squares) + " w - - 0 1";
 }

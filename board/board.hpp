@@ -236,9 +236,9 @@ public:
         const uint64_t pawns = bb[PAWN][side];
         uint64_t a = side == 0 ? (((pawns >> 9) & ~FILE_H) | ((pawns >> 7) & ~FILE_A))
                                : (((pawns << 7) & ~FILE_H) | ((pawns << 9) & ~FILE_A));
-        for (uint64_t p = bb[KNIGHT][side]; p; p &= p - 1) a |= pieces::KNIGHT_ATTACKS[std::countr_zero(p)];
-        for (uint64_t p = bb[BISHOP][side] | bb[QUEEN][side]; p; p &= p - 1) a |= pieces::Bishop::attacks(std::countr_zero(p), occ);
-        for (uint64_t p = bb[ROOK][side] | bb[QUEEN][side]; p; p &= p - 1) a |= pieces::Rook::attacks(std::countr_zero(p), occ);
+        for (const int sq : pieces::bits(bb[KNIGHT][side])) a |= pieces::KNIGHT_ATTACKS[sq];
+        for (const int sq : pieces::bits(bb[BISHOP][side] | bb[QUEEN][side])) a |= pieces::Bishop::attacks(sq, occ);
+        for (const int sq : pieces::bits(bb[ROOK][side] | bb[QUEEN][side])) a |= pieces::Rook::attacks(sq, occ);
         if (bb[KING][side]) a |= pieces::KING_ATTACKS[std::countr_zero(bb[KING][side])];
         return a;
     }

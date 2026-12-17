@@ -89,8 +89,8 @@ bool Board::canCastle(int right) const noexcept {
     const int side = right >> 1;
     if (!((state.castle >> right) & 1) || !((bb[KING][side] >> c.king) & 1) || !((bb[ROOK][side] >> c.rook) & 1)
         || (occupancy & c.between)) return false;
-    for (uint64_t path = c.kingPath; path; )
-        if (attackersOf(static_cast<uint8_t>(pieces::popLSB(path)), side ^ 1, occupancy)) return false;
+    for (const uint8_t sq : pieces::bits(c.kingPath))
+        if (attackersOf(sq, side ^ 1, occupancy)) return false;
     return true;
 }
 
@@ -164,12 +164,10 @@ inline void syncRow(const Board& b, int16_t* row, uint64_t (&cached)[2][6], int 
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
             const uint8_t piece = static_cast<uint8_t>((c == 0 ? Board::WHITE : Board::BLACK) | (t + 1));
-            uint64_t added   = b.bb[t + 1][c] & ~cached[c][t];
-            uint64_t removed = cached[c][t] & ~b.bb[t + 1][c];
-            while (added)
-                add[na++] = NNUE::Accumulator::rowFor(rowBase, rowFlip, p, piece, static_cast<uint8_t>(pieces::popLSB(added)));
-            while (removed)
-                sub[ns++] = NNUE::Accumulator::rowFor(rowBase, rowFlip, p, piece, static_cast<uint8_t>(pieces::popLSB(removed)));
+            for (const uint8_t sq : pieces::bits(b.bb[t + 1][c] & ~cached[c][t]))
+                add[na++] = NNUE::Accumulator::rowFor(rowBase, rowFlip, p, piece, sq);
+            for (const uint8_t sq : pieces::bits(cached[c][t] & ~b.bb[t + 1][c]))
+                sub[ns++] = NNUE::Accumulator::rowFor(rowBase, rowFlip, p, piece, sq);
             cached[c][t] = b.bb[t + 1][c];
         }
     }
@@ -316,14 +314,12 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
     const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
     // Every piece of `side` and Type, against the victims its type can have.
     const auto emit = [&]<uint8_t Type>(int side, uint64_t victims) {
-        for (uint64_t pcs = bb[Type][side]; pcs; ) {
-            const auto from = static_cast<uint8_t>(pieces::popLSB(pcs));
+        for (const uint8_t from : pieces::bits(bb[Type][side])) {
             const int fromView = from ^ tp.toView;
-            uint64_t targets = victims & (Type == PAWN ? pieces::PAWN_ATTACKS[side][from]
-                                                       : pieces::generateMovesByType<Type>(from, occupancy));
+            const uint64_t targets = victims & (Type == PAWN ? pieces::PAWN_ATTACKS[side][from]
+                                                             : pieces::generateMovesByType<Type>(from, occupancy));
             uint32_t feature = 0;
-            while (targets) {
-                const auto to = static_cast<uint8_t>(pieces::popLSB(targets));
+            for (const uint8_t to : pieces::bits(targets)) {
                 if (tp.tryFeature((side ^ p) * 6 + Type - 1, fromView, get(to), to, feature)) {
                     add[na] = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
                     if (weightPrefetch) NNUE::Accumulator::prefetchLines<2>(add[na]);

@@ -187,8 +187,7 @@ __attribute__((always_inline)) inline void emitWithin(NNUE::Accumulator& f, Coun
 template<bool Victims, typename Push>
 __attribute__((always_inline)) inline void pushThreats(const Board& b, Push& push, uint8_t piece, uint8_t sq,
                                                        uint64_t others, bool add) noexcept {
-    while (others) {
-        const auto o = static_cast<uint8_t>(pieces::popLSB(others));
+    for (const uint8_t o : pieces::bits(others)) {
         if constexpr (Victims) push(piece, sq, b.get(o), o, add);
         else                   push(b.get(o), o, piece, sq, add);
     }
@@ -210,8 +209,7 @@ void Board::recordThreats(NNUE::Accumulator& f, uint8_t piece, uint8_t sq) noexc
         // diagonal: one mask serves both.
         const uint64_t sliderOcc = in.rookOcc | in.bishopOcc;
         const uint64_t* const beyondSq = BEYOND_BY_SQ[sq].data();
-        for (uint64_t sliders = in.sliders; sliders; ) {
-            const auto from = static_cast<uint8_t>(pieces::popLSB(sliders));
+        for (const uint8_t from : pieces::bits(in.sliders)) {
             if (const uint64_t past = sliderOcc & beyondSq[from]) {
                 const auto to = static_cast<uint8_t>(std::countr_zero(past));
                 const uint8_t att = get(from);
@@ -233,11 +231,10 @@ void Board::recordReplacedThreats(NNUE::Accumulator& f, uint8_t oldPiece, uint8_
                    [&](auto& push) {
         pushThreats<true>(*this, push, oldPiece, sq, was.victims, false);
         pushThreats<true>(*this, push, newPiece, sq, is.victims, true);
-        uint64_t shared = was.attackers & is.attackers;
+        const uint64_t shared = was.attackers & is.attackers;
         pushThreats<false>(*this, push, oldPiece, sq, was.attackers ^ shared, false);
         pushThreats<false>(*this, push, newPiece, sq, is.attackers ^ shared, true);
-        while (shared) {
-            const auto from = static_cast<uint8_t>(pieces::popLSB(shared));
+        for (const uint8_t from : pieces::bits(shared)) {
             const uint8_t att = get(from);
             push(att, from, oldPiece, sq, false);
             push(att, from, newPiece, sq, true);
