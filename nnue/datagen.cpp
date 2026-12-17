@@ -82,7 +82,7 @@ constexpr int      DECISIVE_TB_ADJ_MAX_HMC  = 60;
 // Seeded games record from ply 0, clamp their scores and skip adjudication.
 // One game in --eg-every is seeded; 1 makes a dedicated batch,
 // which fills the bucket far faster than a mixed run.
-int                g_endgameSeedEvery = 8;
+uint64_t           g_endgameSeedEvery = 8;
 constexpr int      ENDGAME_SEED_MIN_MEN = 3; // K+K plus one man
 constexpr int      ENDGAME_SEED_MAX_MEN = 6; // kept inside bucket 0 (2-5 men) plus one
 constexpr int      ENDGAME_SEED_TRIES = 64;
@@ -594,7 +594,7 @@ void workerLoop(int threadId, uint64_t nodesPerMove) {
             w.runtime.clearHistory();
         }
         playOneGame(w, nodesPerMove,
-                    gameId % static_cast<uint64_t>(g_endgameSeedEvery) == 0);
+                    gameId % g_endgameSeedEvery == 0);
     }
     g_activeWorkers.fetch_sub(1, std::memory_order_release);
 }
@@ -712,12 +712,12 @@ bool parseCount(const char* text, uint64_t& value) {
 
 struct DatagenOptions {
     std::string outPrefix = "nnue/data/hydray";
-    int threads = 3;
+    uint64_t threads = 3;
     uint64_t nodesPerMove = 8000;
     const char* netPath = nullptr;
     std::string tbPath = "engine/syzygy/files";
     uint64_t shardSize = 50'000'000;   // 1.6 GB, about a day of a 12-thread machine
-    int firstShard = 0;
+    uint64_t firstShard = 0;
     uint64_t minFreeGb = 4;
     bool sealOnExit = false;
     std::string machine;
@@ -728,13 +728,11 @@ struct DatagenOptions {
 // Sets the options and the g_* knobs; false after printing why it failed.
 bool parseDatagenArgs(int argc, char* argv[], DatagenOptions& o) {
     constexpr uint64_t ANY = UINT64_MAX;
-    uint64_t threads = static_cast<uint64_t>(o.threads), firstShard = static_cast<uint64_t>(o.firstShard);
-    uint64_t egEvery = static_cast<uint64_t>(g_endgameSeedEvery);
     // Whole numbers in [lo, hi].
     const struct { const char* flag; uint64_t lo, hi; uint64_t* value; } counts[] = {
-        {"--threads", 1, 32, &threads}, {"--nodes", 256, ANY, &o.nodesPerMove}, {"--shard", 0, ANY, &o.shardSize},
-        {"--min-free-gb", 0, 1 << 20, &o.minFreeGb}, {"--first-shard", 0, 9999, &firstShard},
-        {"--eg-every", 1, 1000, &egEvery}, {"--games", 1, ANY, &g_gameLimit}, {"--target", 1, ANY, &g_targetPositions},
+        {"--threads", 1, 32, &o.threads}, {"--nodes", 256, ANY, &o.nodesPerMove}, {"--shard", 0, ANY, &o.shardSize},
+        {"--min-free-gb", 0, 1 << 20, &o.minFreeGb}, {"--first-shard", 0, 9999, &o.firstShard},
+        {"--eg-every", 1, 1000, &g_endgameSeedEvery}, {"--games", 1, ANY, &g_gameLimit}, {"--target", 1, ANY, &g_targetPositions},
         {"--seed", 1, ANY, &g_benchSeed}};
     const struct { const char* flag; std::string* value; } texts[] = {
         {"--out", &o.outPrefix}, {"--tb", &o.tbPath}, {"--machine", &o.machine}, {"--build", &o.build}};
@@ -777,9 +775,6 @@ bool parseDatagenArgs(int argc, char* argv[], DatagenOptions& o) {
             return fail("unknown option {}\n{}", flag, DATAGEN_USAGE);
         }
     }
-    o.threads = static_cast<int>(threads);
-    o.firstShard = static_cast<int>(firstShard);
-    g_endgameSeedEvery = static_cast<int>(egEvery);
     return true;
 }
 
@@ -835,7 +830,7 @@ int runDatagen(int argc, char* argv[]) {
         jsonString(opts.build), jsonString(opts.netPath != nullptr ? opts.netPath : "embedded"),
         netFingerprint(opts.netPath), opts.nodesPerMove, g_chess324 ? "chess324" : "standard", g_endgameSeedEvery,
         tbOn ? g_syzygy.maxPieces() : 0, DRAW_ADJ_CP, g_benchSeed);
-    if (!g_writer.open(opts.outPrefix, opts.shardSize, settings, opts.firstShard)) return 1;
+    if (!g_writer.open(opts.outPrefix, opts.shardSize, settings, static_cast<int>(opts.firstShard))) return 1;
 
     const bool everyGame = g_endgameSeedEvery == 1;
     std::cout << std::format(
@@ -865,8 +860,8 @@ int runDatagen(int argc, char* argv[]) {
 
     std::vector<std::thread> workers;
     workers.reserve(static_cast<size_t>(opts.threads));
-    g_activeWorkers.store(opts.threads, std::memory_order_release);
-    for (int t = 0; t < opts.threads; ++t) {
+    g_activeWorkers.store(static_cast<int>(opts.threads), std::memory_order_release);
+    for (int t = 0; t < static_cast<int>(opts.threads); ++t) {
         workers.emplace_back(workerLoop, t, opts.nodesPerMove);
     }
 
