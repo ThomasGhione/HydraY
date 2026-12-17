@@ -1184,10 +1184,7 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
         for (int i = 0; i < helperCount; ++i) {
             const IterativeSearchResult& hres = helperSlots[i]->result;
             if (!hres.completedAnyDepth || hres.bestMove == Move{}) continue;
-            if (hres.completedDepth > best->completedDepth
-                || (hres.completedDepth == best->completedDepth && hres.bestScore > best->bestScore)) {
-                best = &hres;
-            }
+            if (std::pair(hres.completedDepth, hres.bestScore) > std::pair(best->completedDepth, best->bestScore)) best = &hres;
         }
         // The last info line was the main thread's: a helper's winning move
         // gets its own, or the GUI shows a PV for another move.
