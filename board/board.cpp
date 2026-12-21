@@ -17,6 +17,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <algorithm>
 #include <type_traits>
 
 #include "board.hpp"
@@ -155,62 +156,59 @@ NNUE::Basis basisWithKing(int p, int engineSq) noexcept {
 __attribute__((always_inline))
 inline void syncRow(const Board& b, int16_t* row, uint64_t (&cached)[2][6], int p, NNUE::Basis basis,
                     bool prefetch) noexcept {
-    const int16_t* sub[64];
-    const int16_t* add[64];
-    int ns = 0;
-    int na = 0;
+    const int16_t* room[2][64];
+    NNUE::PieceRows rows(room);
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
             const uint8_t piece = static_cast<uint8_t>((c == 0 ? Board::WHITE : Board::BLACK) | (t + 1));
             for (const uint8_t sq : pieces::bits(b.bb[t + 1][c] & ~cached[c][t]))
-                add[na++] = NNUE::Accumulator::rowFor(basis, p, piece, sq);
+                rows.push(true, NNUE::Accumulator::rowFor(basis, p, piece, sq));
             for (const uint8_t sq : pieces::bits(cached[c][t] & ~b.bb[t + 1][c]))
-                sub[ns++] = NNUE::Accumulator::rowFor(basis, p, piece, sq);
+                rows.push(false, NNUE::Accumulator::rowFor(basis, p, piece, sq));
             cached[c][t] = b.bb[t + 1][c];
         }
     }
-    if (prefetch) NNUE::Accumulator::applyRows<true>(row, sub, ns, add, na);
-    else          NNUE::Accumulator::applyRows<false>(row, sub, ns, add, na);
+    if (prefetch) NNUE::Accumulator::applyRows<true>(row, rows);
+    else          NNUE::Accumulator::applyRows<false>(row, rows);
 }
 
-// Drops the entries that appear in both lists: they cancel, in any order.
-template<typename T>
-inline void cancelPairs(T* sub, int& ns, T* add, int& na) noexcept {
-    for (int i = 0; i < ns; ) {
-        int j = 0;
-        while (j < na && add[j] != sub[i]) ++j;
-        if (j == na) { ++i; continue; }
-        sub[i] = sub[--ns];
-        add[j] = add[--na];
+// Drops the entries that appear on both sides: they cancel, in any order.
+inline void cancelPairs(auto& d) noexcept {
+    auto& [sub, add] = d.side;
+    for (auto* i = sub.at; i < sub.end; ) {
+        auto* const j = std::find(add.at, add.end, *i);
+        if (j == add.end) { ++i; continue; }
+        *i = *--sub.end;
+        *j = *--add.end;
     }
 }
 
-// The same for threat rows, eight at a time; add needs 8 spare slots past na.
-// Out of line: every caller shares one copy.
+// The same for threat rows, eight at a time; add needs 8 spare slots past its end.
 __attribute__((noinline, hot))
-void cancelThreats(const int8_t** sub, int& ns, const int8_t** add, int& na) noexcept {
+void cancelThreats(NNUE::ThreatRows& d) noexcept {
 #if defined(__AVX2__)
-    if (ns == 0 || na == 0) return;
+    auto& [sub, add] = d.side;
+    if (sub.end == sub.at || add.end == add.at) return;
     // A fixed-size store: clang turns a variable-length one into a memset call.
-    std::memset(add + na, 0, 8 * sizeof(const int8_t*));
-    for (int i = 0; i < ns; ) {
-        const __m256i key = _mm256_set1_epi64x(reinterpret_cast<int64_t>(sub[i]));
+    std::memset(add.end, 0, 8 * sizeof(const int8_t*));
+    for (auto* i = sub.at; i < sub.end; ) {
+        const __m256i key = _mm256_set1_epi64x(reinterpret_cast<int64_t>(*i));
         const auto matches = [&](const int8_t** at) noexcept {
             return _mm256_movemask_pd(_mm256_castsi256_pd(
                 _mm256_cmpeq_epi64(key, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at)))));
         };
-        int hit = -1;
-        for (int base = 0; base < na && hit < 0; base += 8)
-            if (const int mask = matches(add + base) | (matches(add + base + 4) << 4))
+        const int8_t** hit = nullptr;
+        for (auto* base = add.at; base < add.end && hit == nullptr; base += 8)
+            if (const int mask = matches(base) | (matches(base + 4) << 4))
                 hit = base + std::countr_zero(static_cast<unsigned>(mask));
-        if (hit < 0) { ++i; continue; }
-        sub[i] = sub[--ns];
-        add[hit] = add[--na];
-        add[na] = nullptr;
-        if (na == 0) break;
+        if (hit == nullptr) { ++i; continue; }
+        *i = *--sub.end;
+        *hit = *--add.end;
+        *add.end = nullptr;
+        if (add.end == add.at) break;
     }
 #else
-    cancelPairs(sub, ns, add, na);
+    cancelPairs(d);
 #endif
 }
 
@@ -218,34 +216,31 @@ void cancelThreats(const int8_t** sub, int& ns, const int8_t** add, int& na) noe
 template<bool Prefetch, typename... Shapes>
 __attribute__((always_inline))
 inline void applyMixedShape(int16_t* __restrict dst, const int16_t* __restrict src,
-                            const int16_t* const* psub, int pns, const int16_t* const* padd, int pna,
-                            const int8_t* const* tsub, int tns, const int8_t* const* tadd, int tna) noexcept {
+                            const NNUE::PieceRows& pieces, const NNUE::ThreatRows& threats) noexcept {
     using Acc = NNUE::Accumulator;
     const auto fused = [&]<int S, int A>(std::integer_sequence<int, S, A>) __attribute__((always_inline)) {
-        if (pns != S || pna != A) return false;
-        Acc::applyMixedRows<S, A, Prefetch>(dst, src, psub, padd, tsub, tns, tadd, tna);
+        if (pieces.side[0].size() != S || pieces.side[1].size() != A) return false;
+        Acc::applyMixedRows<S, A, Prefetch>(dst, src, pieces, threats);
         return true;
     };
     if ((fused(Shapes{}) || ...)) return;
-    Acc::applyMixedRows<0, 0, Prefetch>(dst, src, psub, padd, tsub, tns, tadd, tna);
-    Acc::applyRows<Prefetch>(dst, psub, pns, padd, pna);
+    Acc::applyMixedRows<0, 0, Prefetch>(dst, src, pieces, threats);
+    Acc::applyRows<Prefetch>(dst, pieces);
 }
 // The piece rows (taken off, added) of a quiet move, a capture and a castling.
 template<int S, int A> using Shape = std::integer_sequence<int, S, A>;
 
-// dst = src - psub + padd - tsub + tadd (piece rows i16, threat rows i8) in
-// one pass when the piece rows fit the kernel's shapes. Out of line: one copy
-// of the kernels per prefetch mode.
+// dst = src with both diffs applied, in one pass when the piece rows fit the
+// kernel's shapes. Out of line: one copy of the kernels per prefetch mode.
 __attribute__((noinline, hot))
 void applyMixed(int16_t* __restrict dst, const int16_t* __restrict src,
-                const int16_t* const* psub, int pns, const int16_t* const* padd, int pna,
-                const int8_t* const* tsub, int tns, const int8_t* const* tadd, int tna, bool prefetch) noexcept {
-    if (pns + pna + tns + tna == 0) {
+                const NNUE::PieceRows& pieces, const NNUE::ThreatRows& threats, bool prefetch) noexcept {
+    if (pieces.side[0].size() + pieces.side[1].size() + threats.side[0].size() + threats.side[1].size() == 0) {
         std::memcpy(dst, src, NNUE::HIDDEN * sizeof(int16_t));
         return;
     }
-    if (prefetch) applyMixedShape<true, Shape<1, 1>, Shape<2, 1>, Shape<2, 2>>(dst, src, psub, pns, padd, pna, tsub, tns, tadd, tna);
-    else          applyMixedShape<false, Shape<1, 1>, Shape<2, 1>, Shape<2, 2>>(dst, src, psub, pns, padd, pna, tsub, tns, tadd, tna);
+    if (prefetch) applyMixedShape<true, Shape<1, 1>, Shape<2, 1>, Shape<2, 2>>(dst, src, pieces, threats);
+    else          applyMixedShape<false, Shape<1, 1>, Shape<2, 1>, Shape<2, 2>>(dst, src, pieces, threats);
 }
 
 // Both perspectives of dst from src, one move apart: the move logged in
@@ -255,13 +250,9 @@ void applyMixed(int16_t* __restrict dst, const int16_t* __restrict src,
 template<bool Invert>
 __attribute__((noinline, hot))
 void applyFramePair1(NNUE::Accumulator& dst, const NNUE::Accumulator& src, const NNUE::Accumulator& moved,
-                     const NNUE::Basis (&basis)[2],
-                     const int16_t* const (&psub)[2][NNUE::ACC_MAX_DELTAS], int pns,
-                     const int16_t* const (&padd)[2][NNUE::ACC_MAX_DELTAS], int pna, bool prefetch) noexcept {
-    const int8_t* subs[2][NNUE::ACC_MAX_THREATS];
-    const int8_t* adds[2][NNUE::ACC_MAX_THREATS];
-    const int8_t** sub[2] = {subs[0], subs[1]};
-    const int8_t** add[2] = {adds[0], adds[1]};
+                     const NNUE::Basis (&basis)[2], const NNUE::PieceRows (&pieces)[2], bool prefetch) noexcept {
+    const int8_t* room[2][2][NNUE::ACC_MAX_THREATS];
+    NNUE::ThreatRows threats[2] = {NNUE::ThreatRows(room[0]), NNUE::ThreatRows(room[1])};
 
     // f(p) for both perspectives, p a constant so that no array index is left.
     const auto each = [](auto&& f) __attribute__((always_inline)) {
@@ -270,8 +261,8 @@ void applyFramePair1(NNUE::Accumulator& dst, const NNUE::Accumulator& src, const
     };
     using Acc = NNUE::Accumulator;
     // Prefetch the piece weight rows (6 MiB l0w) while the threat rows are resolved.
-    for (int k = 0; k < pns; ++k) each([&](auto p) { Acc::prefetchLines<1>(psub[p][k]); });
-    for (int k = 0; k < pna; ++k) each([&](auto p) { Acc::prefetchLines<1>(padd[p][k]); });
+    for (int s = 0; s < 2; ++s)
+        for (int k = 0; k < pieces[0].side[s].size(); ++k) each([&](auto p) { Acc::prefetchLines<1>(pieces[p].side[s].at[k]); });
 
     // Hoist l0t base so stores of const int8_t* do not force clang to reload activeNetwork->l0t.
     const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
@@ -285,14 +276,11 @@ void applyFramePair1(NNUE::Accumulator& dst, const NNUE::Accumulator& src, const
             uint32_t feat;
             if (!NNUE::threats::tryIndexBase((bases >> 16 * p & 0xffffu) + (d.from ^ toView[p]), d.to() ^ toView[p], feat)) return;
             const int8_t* row = l0tBase + static_cast<size_t>(feat) * NNUE::HIDDEN;
-            *(isAdd ? add[p] : sub[p])++ = row;
+            threats[p].push(isAdd, row);
             Acc::prefetchThreatRow(row, prefetch);
         });
     }
-    each([&](auto p) {
-        applyMixed(dst.v[p], src.v[p], psub[p], pns, padd[p], pna, subs[p], static_cast<int>(sub[p] - subs[p]),
-                   adds[p], static_cast<int>(add[p] - adds[p]), prefetch);
-    });
+    each([&](auto p) { applyMixed(dst.v[p], src.v[p], pieces[p], threats[p], prefetch); });
 }
 
 // The king's move among a frame's deltas (a move makes at most one), or null.
@@ -305,8 +293,8 @@ const NNUE::AccDelta* kingDelta(const NNUE::Accumulator& f) noexcept {
 } // namespace
 
 void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) const noexcept {
-    const int8_t* add[NNUE::MAX_ACTIVE_THREATS];
-    int na = 0;
+    const int8_t* room[2][NNUE::MAX_ACTIVE_THREATS];
+    NNUE::ThreatRows rows(room);
     const NNUE::ThreatPerspective tp(p, flip);
     const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
     // Every piece of `side` and Type, against the victims its type can have.
@@ -319,9 +307,9 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
             uint32_t feature = 0;
             for (const uint8_t to : pieces::bits(targets)) {
                 if (tp.tryFeature((side ^ p) * 6 + Type - 1, fromView, get(to), to, feature)) {
-                    add[na] = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
-                    if (weightPrefetch) NNUE::Accumulator::prefetchLines<2>(add[na]);
-                    ++na;
+                    const int8_t* row = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
+                    if (weightPrefetch) NNUE::Accumulator::prefetchLines<2>(row);
+                    rows.push(true, row);
                 }
             }
         }
@@ -329,7 +317,7 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
     [&]<uint8_t... Types>(std::integer_sequence<uint8_t, Types...>) {
         for (int side = 0; side < 2; ++side) (emit.template operator()<Types + 1>(side), ...);
     }(std::make_integer_sequence<uint8_t, 6>{});
-    applyMixed(row, src, nullptr, 0, nullptr, 0, nullptr, 0, add, na, weightPrefetch);
+    applyMixed(row, src, {}, rows, weightPrefetch);
 }
 
 // From-scratch rebuild of the current frame, which becomes the oldest one of
@@ -404,22 +392,17 @@ void Board::ensureNnueAccumulatorCleanSlow() const noexcept {
     // piece rows map straight from moved.delta without a cancel.
     const auto pair1FromDeltas = [&](NNUE::Accumulator& dst, const NNUE::Accumulator& src,
                                      const NNUE::Accumulator& moved, auto invert) noexcept {
-        const int16_t* subRow[2][NNUE::ACC_MAX_DELTAS];
-        const int16_t* addRow[2][NNUE::ACC_MAX_DELTAS];
-        int ns = 0;
-        int na = 0;
+        const int16_t* room[2][2][NNUE::ACC_MAX_DELTAS];
+        NNUE::PieceRows rows[2] = {NNUE::PieceRows(room[0]), NNUE::PieceRows(room[1])};
         const auto pushPiece = [&](bool isAdd, uint8_t piece, uint8_t sq) noexcept {
-            const int idx = isAdd ? na++ : ns++;
-            auto& arr = isAdd ? addRow : subRow;
-            arr[0][idx] = NNUE::Accumulator::rowFor(basis[0], 0, piece, sq);
-            arr[1][idx] = NNUE::Accumulator::rowFor(basis[1], 1, piece, sq);
+            for (int p = 0; p < 2; ++p) rows[p].push(isAdd, NNUE::Accumulator::rowFor(basis[p], p, piece, sq));
         };
         const int nd = moved.ndelta;
 #if defined(__clang__)
         #pragma clang loop vectorize(disable) unroll(disable)
 #endif
         for (int k = 0; k < nd; ++k) moved.delta[k].forEachChange(invert, pushPiece);
-        applyFramePair1<decltype(invert)::value>(dst, src, moved, basis, subRow, ns, addRow, na, weightPrefetch);
+        applyFramePair1<decltype(invert)::value>(dst, src, moved, basis, rows, weightPrefetch);
         stamp(dst);
     };
 
@@ -427,37 +410,31 @@ void Board::ensureNnueAccumulatorCleanSlow() const noexcept {
     // its ~9 KiB threat-row scratch arrays are never allocated on the 1-move fast path.
     const auto incrementalMulti = [&](int start, int target) __attribute__((noinline)) {
         constexpr int CAP = NNUE::ACC_MAX_WALK * NNUE::ACC_MAX_DELTAS;
-        uint16_t sub[CAP];
-        uint16_t add[CAP];
-        int ns = 0;
-        int na = 0;
+        uint16_t keyRoom[2][CAP];
+        NNUE::Diff<uint16_t> moved(keyRoom);   // piece << 8 | square
         for (int i = start + 1; i <= target; ++i) {
             const NNUE::Accumulator& f = frame(i);
             for (int k = 0; k < f.ndelta; ++k)
                 f.delta[k].forEachChange(false, [&](bool isAdd, uint8_t piece, uint8_t sq) noexcept {
-                    (isAdd ? add[na++] : sub[ns++]) = static_cast<uint16_t>(piece << 8 | sq);
+                    moved.push(isAdd, static_cast<uint16_t>(piece << 8 | sq));
                 });
         }
-        cancelPairs(sub, ns, add, na);
+        cancelPairs(moved);
         const NNUE::Accumulator& src = frame(start);
         NNUE::Accumulator& dst = frame(target);
         for (int p = 0; p < 2; ++p) {
             if (!usable[p]) continue;
-            const auto rows = [&](const uint16_t* keys, int n, const int16_t** out) noexcept {
+            const int16_t* pieceRoom[2][CAP];
+            NNUE::PieceRows pieces(pieceRoom);
+            for (int side = 0; side < 2; ++side) {
 #if defined(__clang__)
                 #pragma clang loop vectorize(disable)
 #endif
-                for (int k = 0; k < n; ++k)
-                    out[k] = NNUE::Accumulator::rowFor(basis[p], p, static_cast<uint8_t>(keys[k] >> 8), static_cast<uint8_t>(keys[k]));
-            };
-            const int16_t* subRow[CAP];
-            const int16_t* addRow[CAP];
-            rows(sub, ns, subRow);
-            rows(add, na, addRow);
-            const int8_t* tsub[NNUE::ACC_MAX_WALK * NNUE::ACC_MAX_THREATS];
-            const int8_t* tadd[NNUE::ACC_MAX_WALK * NNUE::ACC_MAX_THREATS + 8];
-            int tns = 0;
-            int tna = 0;
+                for (const uint16_t* key = moved.side[side].at; key != moved.side[side].end; ++key)
+                    pieces.push(side, NNUE::Accumulator::rowFor(basis[p], p, static_cast<uint8_t>(*key >> 8), static_cast<uint8_t>(*key)));
+            }
+            const int8_t* threatRoom[2][NNUE::ACC_MAX_WALK * NNUE::ACC_MAX_THREATS + 8];
+            NNUE::ThreatRows threats(threatRoom);
             const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
             const NNUE::ThreatPerspective tp(p, basis[p].flip);
             for (int i = start + 1; i <= target; ++i) {
@@ -467,13 +444,13 @@ void Board::ensureNnueAccumulatorCleanSlow() const noexcept {
                     uint32_t feature = 0;
                     if (tp.tryFeature(d.attacker, d.from, d.victim, d.to(), feature)) {
                         const int8_t* r = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
-                        (d.add() ? tadd[tna++] : tsub[tns++]) = r;
+                        threats.push(d.add(), r);
                         NNUE::Accumulator::prefetchThreatRow(r, weightPrefetch);
                     }
                 }
             }
-            cancelThreats(tsub, tns, tadd, tna);
-            applyMixed(dst.v[p], src.v[p], subRow, ns, addRow, na, tsub, tns, tadd, tna, weightPrefetch);
+            cancelThreats(threats);
+            applyMixed(dst.v[p], src.v[p], pieces, threats, weightPrefetch);
         }
     };
 

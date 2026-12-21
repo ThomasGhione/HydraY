@@ -86,6 +86,25 @@ inline constexpr int ACC_FRAMES = 128;
 // that the Finny refresh is the cheaper start.
 inline constexpr int ACC_MAX_WALK = 8;
 
+// What a change takes off, side[0], and what it adds, side[1]: two lists that
+// grow in the room given. The room is the caller's, so that the ends can stay
+// in registers.
+template<typename T>
+struct Diff {
+    struct Side {
+        T* at = nullptr;
+        T* end = at;
+        int size() const noexcept { return static_cast<int>(end - at); }
+    } side[2];
+
+    Diff() noexcept = default;
+    template<size_t N>
+    explicit Diff(T (&room)[2][N]) noexcept : side{{room[0]}, {room[1]}} {}
+    __attribute__((always_inline)) void push(bool isAdd, T x) noexcept { *(isAdd ? side[1].end : side[0].end)++ = x; }
+};
+using PieceRows = Diff<const int16_t*>;
+using ThreatRows = Diff<const int8_t*>;
+
 struct alignas(64) Accumulator {
     int16_t v[2][HIDDEN];
     Basis   basis[2];  // of each perspective's king
@@ -195,60 +214,55 @@ struct alignas(64) Accumulator {
     }
 #endif
 
-    // row += add - sub over rows of i16 piece weights. Any number of rows
-    // costs one pass over row: each tile of it stays in registers while every
-    // row is added in.
+    // Starts loading the next tile of n[0] rows taken off and n[1] added.
+    __attribute__((always_inline)) static inline void prefetchTile(const PieceRows& d, const int (&n)[2], int b) noexcept {
+        if (b + TILE >= HIDDEN) return;
+        for (int s = 0; s < 2; ++s)
+            for (int k = 0; k < n[s]; ++k) prefetchLines<4>(d.side[s].at[k] + b + TILE);
+    }
+
+    // row += the piece rows of d. Any number of rows costs one pass over row:
+    // each tile of it stays in registers while every row is added in.
     template<bool Prefetch>
-    static inline void applyRows(int16_t* __restrict row,
-                                 const int16_t* const* __restrict sub, int ns,
-                                 const int16_t* const* __restrict add, int na) noexcept {
-        if (ns == 0 && na == 0) return;
+    static inline void applyRows(int16_t* __restrict row, const PieceRows& d) noexcept {
+        const int n[2] = {d.side[0].size(), d.side[1].size()};
+        if (n[0] == 0 && n[1] == 0) return;
         forTiles(row, row, [&](int b, auto&... x) __attribute__((always_inline)) {
-            if constexpr (Prefetch) {
-                if (b + TILE < HIDDEN) {
-                    for (int k = 0; k < ns; ++k) prefetchLines<4>(sub[k] + b + TILE);
-                    for (int k = 0; k < na; ++k) prefetchLines<4>(add[k] + b + TILE);
-                }
-            }
-            applyWeightList<false>(sub, ns, b, x...);
-            applyWeightList<true>(add, na, b, x...);
+            if constexpr (Prefetch) prefetchTile(d, n, b);
+            applyWeightList<false>(d.side[0].at, n[0], b, x...);
+            applyWeightList<true>(d.side[1].at, n[1], b, x...);
         });
     }
 
-    // row = src - psub + padd - tsub + tadd in one pass: S and A piece rows
-    // (i16) and any number of threat rows (i8).
+    // row = src with S and A piece rows (i16) and any number of threat rows
+    // (i8) taken off and added, in one pass.
     template<int S, int A, bool Prefetch>
     static inline void applyMixedRows(int16_t* __restrict row, const int16_t* __restrict src,
-                                      const int16_t* const* psub, const int16_t* const* padd,
-                                      const int8_t* const* __restrict tsub, int tns,
-                                      const int8_t* const* __restrict tadd, int tna) noexcept {
+                                      const PieceRows& pieces, const ThreatRows& threats) noexcept {
+        const auto psub = pieces.side[0], padd = pieces.side[1];
+        const auto tsub = threats.side[0], tadd = threats.side[1];
 #if defined(__AVX2__)
-        const auto bias = static_cast<uint16_t>(128 * (tna - tns));
+        const auto bias = static_cast<uint16_t>(128 * (tadd.size() - tsub.size()));
         for (int b = 0; b < HIDDEN; b += TILE) {
-            if constexpr (Prefetch) {
-                if (b + TILE < HIDDEN) {
-                    for (int k = 0; k < S; ++k) prefetchLines<4>(psub[k] + b + TILE);
-                    for (int k = 0; k < A; ++k) prefetchLines<4>(padd[k] + b + TILE);
-                }
-            }
+            if constexpr (Prefetch) prefetchTile(pieces, {S, A}, b);
             Lanes r[4] = {}, q[4] = {};
-            applyThreatList<false, Prefetch>(tsub, tns, b, r, q);
-            applyThreatList<true, Prefetch>(tadd, tna, b, r, q);
+            applyThreatList<false, Prefetch>(tsub.at, tsub.size(), b, r, q);
+            applyThreatList<true, Prefetch>(tadd.at, tadd.size(), b, r, q);
             for (int j = 0; j < 4; ++j) {
                 const int o = b + 32 * j;
                 Lanes lo = r[j] - (q[j] << 8) - bias + simd::load(src + o), hi = q[j] + simd::load(src + o + 16);
-                applyWeightList<false>(psub, S, o, lo, hi);
-                applyWeightList<true>(padd, A, o, lo, hi);
+                applyWeightList<false>(psub.at, S, o, lo, hi);
+                applyWeightList<true>(padd.at, A, o, lo, hi);
                 simd::store(row + o, lo);
                 simd::store(row + o + 16, hi);
             }
         }
 #else
         forTiles(row, src, [&](int b, auto&... x) __attribute__((always_inline)) {
-            applyWeightList<false>(psub, S, b, x...);
-            applyWeightList<true>(padd, A, b, x...);
-            applyWeightList<false>(tsub, tns, b, x...);
-            applyWeightList<true>(tadd, tna, b, x...);
+            applyWeightList<false>(psub.at, S, b, x...);
+            applyWeightList<true>(padd.at, A, b, x...);
+            applyWeightList<false>(tsub.at, tsub.size(), b, x...);
+            applyWeightList<true>(tadd.at, tadd.size(), b, x...);
         });
 #endif
     }
