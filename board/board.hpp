@@ -211,7 +211,7 @@ public:
     uint64_t           getPiecesBitMap() const noexcept  { return occupancy; }
     void               rebuildBitboardsFromSquares() noexcept;
     // From-scratch NNUE accumulator recompute (no-op when no net is loaded).
-    // Incremental maintenance happens in updateBB.
+    // Incremental maintenance happens in change.
     void               refreshNnueAccumulator() noexcept;
     // Computes the current position's accumulator if it is not yet, from the
     // nearest computed ancestor or the Finny table. Must be called with the
@@ -280,8 +280,7 @@ private:
     // --- Private helpers: move execution ---
     inline void set(uint8_t index, piece_id value) noexcept;
     template<NNUE::AccDelta::Kind Kind, typename... Frame>
-    inline void updateBB(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept;
-    template<typename... Frame> inline void relocate(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept;
+    inline void change(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept;
     inline void restoreState(const MoveState& st) noexcept;
     inline void passTurn(bool resetHalfMoves) noexcept;
     template<typename F>

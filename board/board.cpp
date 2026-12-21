@@ -307,7 +307,7 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
 // From-scratch rebuild of the current frame, which becomes the oldest one of
 // the line: a diff from the empty board, whose values are the bias.
 // rebuildBitboardsFromSquares sets the bitboards directly (NOT through
-// updateBB), so bulk rebuilds land here once at the end.
+// change), so bulk rebuilds land here once at the end.
 void Board::refreshNnueAccumulator() noexcept {
     if (NNUE::activeNetwork == nullptr) return;
     accFloor = accTop;

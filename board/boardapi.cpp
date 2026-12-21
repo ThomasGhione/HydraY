@@ -191,24 +191,18 @@ void Board::recordReplacedThreats(NNUE::Accumulator& f, uint8_t oldPiece, uint8_
     });
 }
 
-// A piece added (from == to), removed (from == to) or moved: one XOR on its
-// bitboard, which never holds a square it gains nor lacks one it loses. Every
-// frame given, doMove's one or undoMove's none, logs the change.
+// Every change of the board: a piece added (from == to, an empty square),
+// removed (from == to) or moved to an empty square. One XOR on the occupancy
+// and on its bitboard. Every frame given, doMove's one or undoMove's none, logs it.
 template<NNUE::AccDelta::Kind Kind, typename... Frame>
 __attribute__((always_inline))
-inline void Board::updateBB(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
-    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] ^= (1ULL << from) | (1ULL << to);
+inline void Board::change(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
+    if constexpr (Kind != NNUE::AccDelta::Remove) set(to, static_cast<piece_id>(piece));
+    if constexpr (Kind != NNUE::AccDelta::Add) set(from, EMPTY);
+    const uint64_t squares = (1ULL << from) | (1ULL << to);
+    occupancy ^= squares;
+    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] ^= squares;
     (f.log({Kind, piece, from, to}), ...);
-}
-
-// Moves a piece between squares: mailbox, occupancy, its bitboard and frames.
-template<typename... Frame>
-__attribute__((always_inline))
-inline void Board::relocate(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
-    set(to, static_cast<piece_id>(piece));
-    set(from, EMPTY);
-    occupancy = (occupancy | (1ULL << to)) & ~(1ULL << from);
-    updateBB<NNUE::AccDelta::Move>(piece, from, to, f...);
 }
 
 inline Board::MoveKind Board::classifyMoveKind(uint8_t movingType, uint8_t movingColor, uint8_t fromIndex,
@@ -300,30 +294,23 @@ inline void Board::doMoveByKind(NNUE::Accumulator& f, MoveState& st, uint8_t mov
     // it records standing on its square.
     if constexpr (Kind == MoveKind::EnPassant) {
         recordThreats<false>(f, st.capturedPiece, capIndex);
-        set(capIndex, EMPTY);
-        occupancy &= ~(1ULL << capIndex);
-        updateBB<NNUE::AccDelta::Remove>(st.capturedPiece, capIndex, capIndex, f);
+        change<NNUE::AccDelta::Remove>(st.capturedPiece, capIndex, capIndex, f);
     }
     recordThreats<false>(f, moving, fromIndex);
-    if constexpr (isCaptureKind(Kind)) updateBB<NNUE::AccDelta::Remove>(destBefore, toIndex, toIndex, f);
+    if constexpr (isCaptureKind(Kind)) change<NNUE::AccDelta::Remove>(destBefore, toIndex, toIndex, f);
     if constexpr (isPromotionKind(Kind)) {
-        // Log Remove(pawn, from) + Add(placed, to) directly instead of relocating
-        // the pawn to toIndex and immediately removing it, so no single move ever
-        // produces self-cancelling piece deltas.
-        set(toIndex, static_cast<piece_id>(placed));
-        set(fromIndex, EMPTY);
-        occupancy = (occupancy | (1ULL << toIndex)) & ~(1ULL << fromIndex);
-        updateBB<NNUE::AccDelta::Remove>(moving, fromIndex, fromIndex, f);
-        updateBB<NNUE::AccDelta::Add>(placed, toIndex, toIndex, f);
+        // Not a move and then a replacement: no move ever logs piece deltas that cancel out.
+        change<NNUE::AccDelta::Remove>(moving, fromIndex, fromIndex, f);
+        change<NNUE::AccDelta::Add>(placed, toIndex, toIndex, f);
     } else {
-        relocate(moving, fromIndex, toIndex, f);
-        if constexpr (Kind == MoveKind::Castling) {
-            const Castling& c = castlingTo(toIndex);
-            recordThreats<true>(f, moving, toIndex);
-            recordThreats<false>(f, rook, c.rook);
-            relocate(rook, c.rook, c.rookTo, f);
-            recordThreats<true>(f, rook, c.rookTo);
-        }
+        change<NNUE::AccDelta::Move>(moving, fromIndex, toIndex, f);
+    }
+    if constexpr (Kind == MoveKind::Castling) {
+        const Castling& c = castlingTo(toIndex);
+        recordThreats<true>(f, moving, toIndex);
+        recordThreats<false>(f, rook, c.rook);
+        change<NNUE::AccDelta::Move>(rook, c.rook, c.rookTo, f);
+        recordThreats<true>(f, rook, c.rookTo);
     }
     if constexpr (isCaptureKind(Kind)) {
         recordReplacedThreats(f, destBefore, placed, toIndex);
@@ -335,22 +322,18 @@ inline void Board::doMoveByKind(NNUE::Accumulator& f, MoveState& st, uint8_t mov
 template<Board::MoveKind Kind>
 inline void Board::undoMoveByKind(const MoveState& st, uint8_t pieceOnTo, uint8_t fromIndex, uint8_t toIndex) noexcept {
     if constexpr (isPromotionKind(Kind)) {
-        const uint8_t pawn = PAWN | (pieceOnTo & MASK_COLOR);
-        updateBB<NNUE::AccDelta::Remove>(pieceOnTo, toIndex, toIndex);
-        updateBB<NNUE::AccDelta::Add>(pawn, toIndex, toIndex);
-        set(toIndex, static_cast<piece_id>(pawn));
-        pieceOnTo = pawn;
+        change<NNUE::AccDelta::Remove>(pieceOnTo, toIndex, toIndex);
+        change<NNUE::AccDelta::Add>(PAWN | (pieceOnTo & MASK_COLOR), fromIndex, fromIndex);
+    } else {
+        change<NNUE::AccDelta::Move>(pieceOnTo, toIndex, fromIndex);
     }
-    relocate(pieceOnTo, toIndex, fromIndex);
     if constexpr (Kind == MoveKind::EnPassant || isCaptureKind(Kind)) {
         const uint8_t sq = (Kind == MoveKind::EnPassant) ? enPassantVictim(pieceOnTo, toIndex) : toIndex;
-        set(sq, static_cast<piece_id>(st.capturedPiece));
-        occupancy |= 1ULL << sq;
-        updateBB<NNUE::AccDelta::Add>(st.capturedPiece, sq, sq);
+        change<NNUE::AccDelta::Add>(st.capturedPiece, sq, sq);
     }
     if constexpr (Kind == MoveKind::Castling) {
         const Castling& c = castlingTo(toIndex);
-        relocate(get(c.rookTo), c.rookTo, c.rook);
+        change<NNUE::AccDelta::Move>(get(c.rookTo), c.rookTo, c.rook);
     }
 }
 
