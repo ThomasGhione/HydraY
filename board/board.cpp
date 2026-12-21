@@ -257,42 +257,41 @@ void applyFramePair1(NNUE::Accumulator& dst, const NNUE::Accumulator& src, const
                      int flip0, int flip1,
                      const int16_t* const (&psub)[2][NNUE::ACC_MAX_DELTAS], int pns,
                      const int16_t* const (&padd)[2][NNUE::ACC_MAX_DELTAS], int pna, bool prefetch) noexcept {
-    const int8_t* sub0Buf[NNUE::ACC_MAX_THREATS];
-    const int8_t* add0Buf[NNUE::ACC_MAX_THREATS];
-    const int8_t* sub1Buf[NNUE::ACC_MAX_THREATS];
-    const int8_t* add1Buf[NNUE::ACC_MAX_THREATS];
-    const int8_t** sub0 = sub0Buf;
-    const int8_t** add0 = add0Buf;
-    const int8_t** sub1 = sub1Buf;
-    const int8_t** add1 = add1Buf;
+    const int8_t* subs[2][NNUE::ACC_MAX_THREATS];
+    const int8_t* adds[2][NNUE::ACC_MAX_THREATS];
+    const int8_t** sub[2] = {subs[0], subs[1]};
+    const int8_t** add[2] = {adds[0], adds[1]};
 
+    // f(p) for both perspectives, p a constant so that no array index is left.
+    const auto each = [](auto&& f) __attribute__((always_inline)) {
+        f(std::integral_constant<int, 0>{});
+        f(std::integral_constant<int, 1>{});
+    };
     using Acc = NNUE::Accumulator;
     // Prefetch the piece weight rows (6 MiB l0w) while the threat rows are resolved.
-    for (int k = 0; k < pns; ++k) Acc::prefetchLines<1>(psub[0][k]), Acc::prefetchLines<1>(psub[1][k]);
-    for (int k = 0; k < pna; ++k) Acc::prefetchLines<1>(padd[0][k]), Acc::prefetchLines<1>(padd[1][k]);
+    for (int k = 0; k < pns; ++k) each([&](auto p) { Acc::prefetchLines<1>(psub[p][k]); });
+    for (int k = 0; k < pna; ++k) each([&](auto p) { Acc::prefetchLines<1>(padd[p][k]); });
 
     // Hoist l0t base so stores of const int8_t* do not force clang to reload activeNetwork->l0t.
     const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
-    const auto push = [&](const int8_t**& out, uint32_t entry, int to) noexcept {
-        uint32_t feat;
-        if (!NNUE::threats::tryIndexBase(entry, to, feat)) return;
-        const int8_t* row = l0tBase + static_cast<size_t>(feat) * NNUE::HIDDEN;
-        *out++ = row;
-        Acc::prefetchThreatRow(row, prefetch);
-    };
-    const int toView0 = 56 ^ flip0;
+    const int toView[2] = {56 ^ flip0, flip1};
     const int nth = moved.nthreat;
     for (int k = 0; k < nth; ++k) {
         const NNUE::ThreatDelta d = moved.threatDelta[k];
         const uint32_t bases = NNUE::BOTH_PAIR_BASE[d.attacker & 0xf][d.victim & 0xf];
         const bool isAdd = Invert ? !d.add() : d.add();
-        push(isAdd ? add0 : sub0, (bases & 0xffffu) + (d.from ^ toView0), d.to() ^ toView0);
-        push(isAdd ? add1 : sub1, (bases >> 16) + (d.from ^ flip1), d.to() ^ flip1);
+        each([&](auto p) __attribute__((always_inline)) {
+            uint32_t feat;
+            if (!NNUE::threats::tryIndexBase((bases >> 16 * p & 0xffffu) + (d.from ^ toView[p]), d.to() ^ toView[p], feat)) return;
+            const int8_t* row = l0tBase + static_cast<size_t>(feat) * NNUE::HIDDEN;
+            *(isAdd ? add[p] : sub[p])++ = row;
+            Acc::prefetchThreatRow(row, prefetch);
+        });
     }
-    applyMixed(dst.v[0], src.v[0], psub[0], pns, padd[0], pna,
-               sub0Buf, static_cast<int>(sub0 - sub0Buf), add0Buf, static_cast<int>(add0 - add0Buf), prefetch);
-    applyMixed(dst.v[1], src.v[1], psub[1], pns, padd[1], pna,
-               sub1Buf, static_cast<int>(sub1 - sub1Buf), add1Buf, static_cast<int>(add1 - add1Buf), prefetch);
+    each([&](auto p) {
+        applyMixed(dst.v[p], src.v[p], psub[p], pns, padd[p], pna, subs[p], static_cast<int>(sub[p] - subs[p]),
+                   adds[p], static_cast<int>(add[p] - adds[p]), prefetch);
+    });
 }
 
 // The king's move among a frame's deltas (a move makes at most one), or null.
