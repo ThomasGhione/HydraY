@@ -112,8 +112,8 @@ struct alignas(64) NetworkDeep {
     // from the hot loop.
     //
     // Derived, not read from the file. 256 KiB, plus one zero row per bucket
-    // that pads the non-zero list to a multiple of four. Builds without AVX2
-    // fill it in their own layout (see loadFromMemory).
+    // that pads the non-zero list to a multiple of four. Without AVX2 the packs
+    // swap nothing and the rows are in l1w's order (see loadFromMemory).
     alignas(64) int8_t l1wT[OUTPUT_BUCKETS][HIDDEN / 4 + 1][L1_SIZE * 4];
 
     // [THREAT_FEATURES][HIDDEN], read at a few scattered rows per move: on huge

@@ -34,12 +34,9 @@
 #include <cstring>
 #include <utility>
 
-#if defined(__SSE4_1__)
-#include <immintrin.h>
-#endif
-
 #include "network.hpp"
 #include "network_deep.hpp"
+#include "simd.hpp"
 
 namespace NNUE {
 
@@ -131,28 +128,11 @@ struct alignas(64) Accumulator {
         if (second) prefetchLines<1>(row + 64);
     }
 
-    // One vector register of 16-bit lanes, modular like the row. A tile of a
-    // row is what stays in eight of them while every weight row is added in.
-#if defined(__AVX2__)
-    static constexpr int LANES = 16;
-#else
-    static constexpr int LANES = 8;
-#endif
-    static constexpr int TILE = 8 * LANES;
+    // A tile of a row is what stays in eight registers while every weight row
+    // is added in.
+    using Lanes = simd::U16;
+    static constexpr int LANES = simd::LANES, TILE = 8 * LANES;
     static_assert(HIDDEN % TILE == 0);
-    using Lanes [[gnu::vector_size(2 * LANES)]] = uint16_t;
-
-    // A register of a row's weights, i8 ones widened.
-    template<typename W>
-    __attribute__((always_inline)) static inline Lanes load(const W* p) noexcept {
-#if defined(__SSE4_1__) && !defined(__AVX2__)
-        // GCC 13 widens eight bytes in two halves through the generic conversion.
-        if constexpr (sizeof(W) == 1) return reinterpret_cast<Lanes>(_mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
-#endif
-        using Raw [[gnu::vector_size(LANES * sizeof(W)), gnu::aligned(1), gnu::may_alias]] = W;
-        return __builtin_convertvector(*reinterpret_cast<const Raw*>(p), Lanes);
-    }
-    __attribute__((always_inline)) static inline void store(int16_t* p, Lanes x) noexcept { std::memcpy(p, &x, sizeof(x)); }
     template<bool Add>
     __attribute__((always_inline)) static inline Lanes accum(Lanes acc, Lanes d) noexcept { return Add ? acc + d : acc - d; }
 
@@ -167,8 +147,8 @@ struct alignas(64) Accumulator {
         int k = 0;
         // With AVX2 two rows summed first: half the dependency chain on x.
         for (; LANES == 16 && k + 1 < n; k += 2)
-            each([p0 = rows[k] + b, p1 = rows[k + 1] + b](int at) noexcept { return load(p0 + at) + load(p1 + at); });
-        for (; k < n; ++k) each([p = rows[k] + b](int at) noexcept { return load(p + at); });
+            each([p0 = rows[k] + b, p1 = rows[k + 1] + b](int at) noexcept { return simd::load(p0 + at) + simd::load(p1 + at); });
+        for (; k < n; ++k) each([p = rows[k] + b](int at) noexcept { return simd::load(p + at); });
     }
 
     // row = f(src), a tile at a time: f(b, x...) updates the registers x of the tile at b.
@@ -179,8 +159,8 @@ struct alignas(64) Accumulator {
             [&]<int... I>(std::integer_sequence<int, I...>) __attribute__((always_inline)) {
                 [&](auto... x) __attribute__((always_inline)) {
                     f(b, x...);
-                    (store(&row[b] + LANES * I, x), ...);
-                }(load(&src[b] + LANES * I)...);
+                    (simd::store(&row[b] + LANES * I, x), ...);
+                }(simd::load(&src[b] + LANES * I)...);
             }(std::make_integer_sequence<int, 8>{});
     }
 
@@ -193,7 +173,7 @@ struct alignas(64) Accumulator {
     __attribute__((always_inline))
     static inline void applyThreatList(const int8_t* const* __restrict rows, int n, int b,
                                        Lanes (&r)[4], Lanes (&q)[4]) noexcept {
-        const auto lanes = [&](int at, int j) noexcept { return load(reinterpret_cast<const int16_t*>(rows[at] + b + 32 * j)); };
+        const auto lanes = [&](int at, int j) noexcept { return simd::load(reinterpret_cast<const int16_t*>(rows[at] + b + 32 * j)); };
         const auto high = [](Lanes w) noexcept { return reinterpret_cast<Lanes>(reinterpret_cast<__v16hi>(w) >> 8); };
         if constexpr (Prefetch) {
             if (b + 128 < HIDDEN)
@@ -256,11 +236,11 @@ struct alignas(64) Accumulator {
             applyThreatList<true, Prefetch>(tadd, tna, b, r, q);
             for (int j = 0; j < 4; ++j) {
                 const int o = b + 32 * j;
-                Lanes lo = r[j] - (q[j] << 8) - bias + load(src + o), hi = q[j] + load(src + o + 16);
+                Lanes lo = r[j] - (q[j] << 8) - bias + simd::load(src + o), hi = q[j] + simd::load(src + o + 16);
                 applyWeightList<false>(psub, S, o, lo, hi);
                 applyWeightList<true>(padd, A, o, lo, hi);
-                store(row + o, lo);
-                store(row + o + 16, hi);
+                simd::store(row + o, lo);
+                simd::store(row + o + 16, hi);
             }
         }
 #else

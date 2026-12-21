@@ -18,6 +18,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include "network_deep.hpp"
+#include "simd.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -27,6 +28,8 @@
 
 namespace NNUE::Deep {
 
+using namespace simd;
+
 namespace {
 
 // Exact half-away-from-zero round to int32 (bit-identical to std::lround for
@@ -34,16 +37,6 @@ namespace {
 // with |x| < 2^23; floats >= 2^23 are already exact integers and unchanged by +half).
 [[nodiscard]] inline int32_t fastLround(float x) noexcept {
     return static_cast<int32_t>(x + std::copysign(0x1.fffffep-2f, x));
-}
-
-// l1's integer sums -> SCReLU -> the linear output layer, in centipawns.
-[[nodiscard]] inline int32_t outputLayer(const NetworkDeep& net, const int32_t* sums, int outputBucket) noexcept {
-    float a1[L1_SIZE];
-    for (int o = 0; o < L1_SIZE; ++o)
-        a1[o] = screlu(static_cast<float>(sums[o]) / static_cast<float>(QA * QB) + net.l1b[outputBucket][o]);
-    float y = net.l2b[outputBucket];
-    for (int o = 0; o < L1_SIZE; ++o) y += a1[o] * net.l2w[outputBucket][o];
-    return fastLround(y * net.outputScale);
 }
 
 } // namespace
@@ -55,14 +48,19 @@ int32_t forwardScalar(const NetworkDeep& net,
     pairwise(accStm, hl1);
     pairwise(accNtm, hl1 + PAIRWISE_OUT);
 
-    int32_t sums[L1_SIZE];
-    for (int o = 0; o < L1_SIZE; ++o)
-        sums[o] = std::inner_product(hl1, hl1 + HIDDEN, net.l1w[outputBucket][o], int32_t{0});
-    return outputLayer(net, sums, outputBucket);
+    float y = net.l2b[outputBucket];
+    for (int o = 0; o < L1_SIZE; ++o) {
+        const int32_t sum = std::inner_product(hl1, hl1 + HIDDEN, net.l1w[outputBucket][o], int32_t{0});
+        y += screlu(static_cast<float>(sum) / static_cast<float>(QA * QB) + net.l1b[outputBucket][o]) * net.l2w[outputBucket][o];
+    }
+    return fastLround(y * net.outputScale);
 }
 
 // ---------------------------------------------------------------------------
 // Vectorised forward
+//
+// One source for SSE4.1 and AVX2, at the register width of simd.hpp; the l1
+// product alone has a second form, for AVX-VNNI.
 //
 // The pairwise pass stays on 16-bit lanes throughout, and that is not just
 // convenience:
@@ -77,28 +75,25 @@ int32_t forwardScalar(const NetworkDeep& net,
 // and here its addends reach 255*127*2 = 64770, well past 32767. It would
 // saturate silently -- the net would play worse with no test noticing. Two
 // exact routes remain:
-//   - AVX-VNNI `dpbusd`: accumulates in i32, 32 multiplications per instruction;
-//   - AVX2 `madd_epi16`: accumulates in i32, 16 per instruction.
+//   - AVX-VNNI `dpbusd`: accumulates in i32, four multiplications per lane;
+//   - `madd_epi16`: accumulates in i32, two per lane.
 // The first is twice as fast but needs a CPU that supports it, hence the
 // fallback and the requirement that the two paths be checked against each
 // other. Both visit only the non-zero groups of inputs.
 // ---------------------------------------------------------------------------
 
-#if defined(__AVX2__)
-#include <immintrin.h>
+#if defined(__SSE4_1__)
 
 namespace {
 
-inline __m256i loadAcc(const int16_t* acc, int j) noexcept {
-    return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(acc + j));
-}
-
-// For every 8-bit mask, the positions of the set bits. Turns a movemask result
-// into the list of non-zero groups in one step. All indices plus the
-// zero-padding slot (HIDDEN / 4) fit in a byte, so emit adds bases as one 64-bit op.
+// For every mask of a register's groups of four bytes, the positions of the
+// set bits. Turns a movemask result into the list of non-zero groups in one
+// step. All indices plus the zero-padding slot (HIDDEN / 4) fit in a byte, so
+// emit adds bases as one 64-bit op.
 using NnzIdx = uint8_t;
 static_assert(HIDDEN / 4 <= 255, "group indices must fit in NnzIdx");
-inline constexpr auto NNZ = pieces::table<256>([](int m) {
+inline constexpr int GROUPS = BYTES / 4;
+inline constexpr auto NNZ = pieces::table<1 << GROUPS>([](int m) {
     std::array<NnzIdx, 8> idx{};
     for (int b = 0, c = 0; b < 8; ++b)
         if ((m & (1 << b)) != 0) idx[c++] = static_cast<NnzIdx>(b);
@@ -109,93 +104,21 @@ inline constexpr auto NNZ = pieces::table<256>([](int m) {
 // sequential summation in order 0..L1_SIZE-1 so the result stays bit-identical
 // to forwardScalar's IEEE-754 accumulation.
 inline int32_t activateAndOutput(const int32_t* sums, const NetworkDeep& net, int outputBucket) noexcept {
-    const __m256 scale = _mm256_set1_ps(static_cast<float>(QA * QB));
-    const __m256 zero  = _mm256_setzero_ps();
-    const __m256 one   = _mm256_set1_ps(1.0f);
-    const float* bias  = net.l1b[outputBucket];
-    const float* l2w   = net.l2w[outputBucket];
     alignas(32) float prod[L1_SIZE];
-    for (int o = 0; o < L1_SIZE; o += 8) {
-        const __m256i raw = _mm256_load_si256(reinterpret_cast<const __m256i*>(sums + o));
-        __m256 z = _mm256_div_ps(_mm256_cvtepi32_ps(raw), scale);
-        z = _mm256_add_ps(z, _mm256_loadu_ps(bias + o));
-        z = _mm256_min_ps(_mm256_max_ps(z, zero), one);
-        const __m256 a1 = _mm256_mul_ps(z, z);
-        _mm256_store_ps(prod + o, _mm256_mul_ps(a1, _mm256_loadu_ps(l2w + o)));
+    for (int o = 0; o < L1_SIZE; o += GROUPS) {
+        F32 z = __builtin_convertvector(loadBits<I32>(sums + o), F32) / static_cast<float>(QA * QB)
+              + loadBits<F32>(net.l1b[outputBucket] + o);
+        z = minps(maxps(z, F32{}), F32{} + 1.0f);
+        store(prod + o, z * z * loadBits<F32>(net.l2w[outputBucket] + o));
     }
     float y = net.l2b[outputBucket];
     for (int o = 0; o < L1_SIZE; ++o) y += prod[o];
     return fastLround(y * net.outputScale);
 }
-static_assert(L1_SIZE % 8 == 0, "activateAndOutput works eight outputs at a time");
+static_assert(L1_SIZE % GROUPS == 0, "activateAndOutput works a register at a time");
 
 } // namespace
-#endif // __AVX2__
-
-#if defined(__SSE4_1__) && !defined(__AVX2__)
-#include <smmintrin.h>
-
-namespace {
-
-// The builds without AVX2 (x86-64-v2): the same sparse L1 as below, driven by
-// the non-zero groups of four inputs, with pmaddwd on i16 lanes (exact).
-int32_t forwardSse(const NetworkDeep& net, const int16_t* accStm, const int16_t* accNtm,
-                   int outputBucket) noexcept {
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i qa   = _mm_set1_epi16(static_cast<int16_t>(QA));
-    const __m128i div  = _mm_set1_epi16(static_cast<int16_t>(32897));
-    // 8 pairwise values in i16 lanes: clamp, multiply, divide by QA.
-    const auto block = [&](const int16_t* acc, int j) noexcept {
-        const auto clamped = [&](int at) noexcept {
-            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(acc + at));
-            return _mm_min_epi16(_mm_max_epi16(v, zero), qa);
-        };
-        const __m128i p = _mm_mullo_epi16(clamped(j), clamped(j + PAIRWISE_OUT));
-        return _mm_srli_epi16(_mm_mulhi_epu16(p, div), 7);
-    };
-
-    alignas(16) uint8_t h[HIDDEN];
-    uint16_t nnz[HIDDEN / 4];
-    int count = 0;
-    for (int s = 0; s < 2; ++s) {
-        const int16_t* acc = s == 0 ? accStm : accNtm;
-        for (int j = 0; j < PAIRWISE_OUT; j += 16) {
-            const int at = s * PAIRWISE_OUT + j;
-            const __m128i v = _mm_packus_epi16(block(acc, j), block(acc, j + 8));
-            _mm_store_si128(reinterpret_cast<__m128i*>(h + at), v);
-            const int mask = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(v, zero))) ^ 0xF;
-            for (int g = 0; g < 4; ++g) {
-                nnz[count] = static_cast<uint16_t>(at / 4 + g);
-                count += (mask >> g) & 1;
-            }
-        }
-    }
-
-    static_assert(L1_SIZE % 4 == 0, "forwardSse works four outputs at a time");
-    __m128i acc4[L1_SIZE / 4] = {};
-    for (int i = 0; i < count; ++i) {
-        uint32_t group;
-        std::memcpy(&group, h + 4 * nnz[i], sizeof(group));
-        const __m128i in = _mm_cvtepu8_epi16(_mm_cvtsi32_si128(static_cast<int>(group)));
-        const __m128i first = _mm_shuffle_epi32(in, 0x00), second = _mm_shuffle_epi32(in, 0x55);
-        const int8_t* w = net.l1wT[outputBucket][nnz[i]];
-        for (int r = 0; r < L1_SIZE / 4; ++r) {
-            const auto dot = [&](int at, __m128i pair) noexcept {
-                const __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(w + at + 8 * r));
-                return _mm_madd_epi16(_mm_cvtepi8_epi16(x), pair);
-            };
-            acc4[r] = _mm_add_epi32(acc4[r], _mm_add_epi32(dot(0, first), dot(2 * L1_SIZE, second)));
-        }
-    }
-
-    alignas(16) int32_t sums[L1_SIZE];
-    for (int r = 0; r < L1_SIZE / 4; ++r)
-        _mm_store_si128(reinterpret_cast<__m128i*>(sums + 4 * r), acc4[r]);
-    return outputLayer(net, sums, outputBucket);
-}
-
-} // namespace
-#endif // __SSE4_1__ && !__AVX2__
+#endif // __SSE4_1__
 
 bool hasVnniPath() noexcept {
 #if defined(__AVX2__) && defined(__AVXVNNI__)
@@ -208,9 +131,7 @@ bool hasVnniPath() noexcept {
 int32_t forwardSimd(const NetworkDeep& net,
                     const int16_t* accStm, const int16_t* accNtm,
                     int outputBucket) noexcept {
-#if !defined(__AVX2__) && defined(__SSE4_1__)
-    return forwardSse(net, accStm, accNtm, outputBucket);
-#elif !defined(__AVX2__)
+#if !defined(__SSE4_1__)
     return forwardScalar(net, accStm, accNtm, outputBucket);
 #else
     alignas(32) int32_t sums[L1_SIZE];
@@ -218,7 +139,7 @@ int32_t forwardSimd(const NetworkDeep& net,
     // Pairwise: clamp via packus, product on u16 lanes.
     //
     // packus_epi16 saturates UNSIGNED, which is exactly clamp(x, 0, 255) -- the
-    // CReLU -- over 32 values in ONE instruction, where min+max needed four. It
+    // CReLU -- over two registers in ONE instruction, where min+max needed four. It
     // costs four unpacks to widen back to u16 and multiply, and the balance is
     // still favourable.
     //
@@ -228,13 +149,13 @@ int32_t forwardSimd(const NetworkDeep& net,
     // load time instead.
     //
     // The indices of the NON-zero groups are collected HERE, not in a second
-    // pass: the 32-byte block is already in a register, whereas a separate pass
+    // pass: the block is already in a register, whereas a separate pass
     // had to re-read the whole buffer and pay for its own loop.
     //
     // WARNING: the index store writes EIGHT at a time even when the block holds
-    // fewer. It is in bounds because before the k-th emission count <= 8k, so
-    // the last one ends exactly at HIDDEN/4; the padding below writes three
-    // more. Changing the block size without redoing that arithmetic overruns
+    // fewer. It is in bounds because before the k-th emission count <= GROUPS * k,
+    // so the last one ends at most eight past HIDDEN/4 - GROUPS; the padding
+    // below writes three past the count. Changing the block size without redoing that arithmetic overruns
     // the array.
     // The pairwise bytes are kept as four-byte groups: the dot product
     // broadcasts one group at a time, and indexing a uint32_t array lets that
@@ -243,38 +164,27 @@ int32_t forwardSimd(const NetworkDeep& net,
     alignas(32) NnzIdx nnz[HIDDEN / 4 + 8];
     int count = 0;
     {
-        const __m256i zero = _mm256_setzero_si256();
-        const __m256i ones = _mm256_set1_epi8(1);
-
-        // loadAcc uses loadu, not load: the accumulators come from outside and
-        // the signature promises no 32-byte alignment. On x86 it costs nothing
-        // when they are aligned anyway, and with `load` a single caller passing
-        // a vector was enough to crash.
+        const Bits ones = as<Bits>(U16{} + 0x0101);
+        const auto lanes = [](const int16_t* at) noexcept { return as<Bits>(load(at)); };
         const auto block = [&](const int16_t* acc, int j) noexcept {
-            const __m256i a = _mm256_packus_epi16(loadAcc(acc, j), loadAcc(acc, j + 16));
-            const __m256i b = _mm256_packus_epi16(loadAcc(acc, j + PAIRWISE_OUT),
-                                                 loadAcc(acc, j + PAIRWISE_OUT + 16));
-            // unpack per lane: lo covers outputs j..j+15, hi covers j+16..j+31.
+            const Bits a = packus(lanes(acc + j), lanes(acc + j + LANES));
+            const Bits b = packus(lanes(acc + j + PAIRWISE_OUT), lanes(acc + j + PAIRWISE_OUT + LANES));
             // With a, b in [0, 255], a*b/255 (truncating) equals
             // (257a * (256b + 1)) >> 24, checked for all 65,536 pairs. Both
             // factors are byte interleavings, so one mulhi replaces the
             // mullo + mulhi of the direct form.
-            const auto half = [&](__m256i x, __m256i y, bool low) noexcept {
-                const __m256i xa = low ? _mm256_unpacklo_epi8(x, x) : _mm256_unpackhi_epi8(x, x);
-                const __m256i yb = low ? _mm256_unpacklo_epi8(ones, y) : _mm256_unpackhi_epi8(ones, y);
-                return _mm256_srli_epi16(_mm256_mulhi_epu16(xa, yb), 8);
+            const auto half = [&](auto unpack) noexcept {
+                return as<Bits>(as<U16>(mulhi(unpack(a, a), unpack(ones, b))) >> 8);
             };
-            return _mm256_packus_epi16(half(a, b, true), half(a, b, false));
+            return packus(half(unpacklo), half(unpackhi));
         };
 
-        constexpr uint64_t EIGHT = 0x0808080808080808ULL;
+        constexpr uint64_t STEP = 0x0101010101010101ULL * GROUPS;
         uint64_t baseStm = 0ULL;
         uint64_t baseNtm = 0x0101010101010101ULL * static_cast<uint64_t>(PAIRWISE_OUT / 4);
-        const auto emit = [&](__m256i v, uint32_t* dst, uint64_t base) noexcept {
-            _mm256_store_si256(reinterpret_cast<__m256i*>(dst), v);
-            const unsigned mask =
-                static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
-                    _mm256_cmpeq_epi32(v, zero)))) ^ 0xFFu;
+        const auto emit = [&](Bits v, uint32_t* dst, uint64_t base) noexcept {
+            store(dst, v);
+            const auto mask = static_cast<unsigned>(movemask(as<F32>(as<I32>(v) == 0))) ^ ((1U << GROUPS) - 1);
             // Each byte of NNZ[mask] is <= 7 and base byte is <= HIDDEN/4 - 8 <= 247,
             // so the 8 byte additions never carry across lanes.
             uint64_t packed;
@@ -285,13 +195,13 @@ int32_t forwardSimd(const NetworkDeep& net,
         };
         uint32_t* dstStm = h32;
         uint32_t* dstNtm = h32 + PAIRWISE_OUT / 4;
-        for (int j = 0; j < PAIRWISE_OUT; j += 32) {
+        for (int j = 0; j < PAIRWISE_OUT; j += BYTES) {
             emit(block(accStm, j), dstStm, baseStm);
             emit(block(accNtm, j), dstNtm, baseNtm);
-            dstStm += 8;
-            dstNtm += 8;
-            baseStm += EIGHT;
-            baseNtm += EIGHT;
+            dstStm += GROUPS;
+            dstNtm += GROUPS;
+            baseStm += STEP;
+            baseNtm += STEP;
         }
     }
 
@@ -349,21 +259,17 @@ int32_t forwardSimd(const NetworkDeep& net,
     // weights of four outputs widened beside them. A lane then holds half of an
     // output's sum, and hadd joins the halves at the end.
     {
-        __m256i q[4] = {_mm256_setzero_si256(), _mm256_setzero_si256(),
-                        _mm256_setzero_si256(), _mm256_setzero_si256()};
+        constexpr int REGS = 4 * L1_SIZE / LANES;
+        I32 q[REGS] = {};
+        #pragma GCC unroll 2
         for (int n = 0; n < count; ++n) {
             const uint32_t j = nnz[n];
-            const __m256i in = _mm256_broadcastq_epi64(
-                _mm_cvtepu8_epi16(_mm_cvtsi32_si128(static_cast<int>(h32[j]))));
+            const Bits in = broadcast8(_mm_cvtepu8_epi16(_mm_cvtsi32_si128(static_cast<int>(h32[j]))));
             const int8_t* w = net.l1wT[outputBucket][j];
-            for (int k = 0; k < 4; ++k) {
-                const __m128i four = _mm_load_si128(reinterpret_cast<const __m128i*>(w + 16 * k));
-                q[k] = _mm256_add_epi32(q[k], _mm256_madd_epi16(in, _mm256_cvtepi8_epi16(four)));
-            }
+            for (int k = 0; k < REGS; ++k) q[k] += as<I32>(madd(in, as<Bits>(load(w + LANES * k))));
         }
-        for (int half = 0; half < 2; ++half)
-            _mm256_store_si256(reinterpret_cast<__m256i*>(sums + 8 * half),
-                _mm256_permute4x64_epi64(_mm256_hadd_epi32(q[2 * half], q[2 * half + 1]), 0xD8));
+        for (int k = 0; k < REGS; k += 2)
+            store(sums + GROUPS * k / 2, inOrder(hadd(as<Bits>(q[k]), as<Bits>(q[k + 1]))));
     }
 #endif
     static_assert(L1_SIZE == 16, "the sparse path works on two halves of eight outputs");
@@ -415,27 +321,15 @@ bool loadFromMemory(const unsigned char* data, size_t size, NetworkDeep& net) no
 
     // Derived, not read from the file: l1wT holds l1w by GROUP OF FOUR INPUTS
     // instead of by output, so the sparse loop finds everything a group needs
-    // in contiguous bytes. slot(o, k) is where output o's weight for input k
-    // of a group goes, neuron(pos) the source of pairwise position pos.
-#if !defined(__AVX2__)
-    // As forwardSse reads it: two tables of 16 outputs x 2 weights, one per pair of inputs.
-    const auto slot = [](int o, int k) { return (k / 2) * 2 * L1_SIZE + 2 * o + k % 2; };
-    const auto neuron = [](int pos) { return pos; };
-#else
-    // 64 bytes per group, whose two halves are the two vpdpbusd operands:
-    // outputs 0-7 and outputs 8-15. PACKUS_MAP maps the position within the
-    // 32-wide block that the pairwise pass writes to the originating neuron.
-    // Absorbing packus's lane swap here is free and removes one vpermq per 32
-    // outputs from the hot loop.
-    const auto slot = [](int o, int k) { return (o & 7) * 4 + k + (o < 8 ? 0 : 32); };
-    const auto neuron = [](int pos) { return (pos & ~31) + PACKUS_MAP[pos & 31]; };
+    // in contiguous bytes. neuron(pos) is the source of pairwise position pos,
+    // which 32-byte packs do not leave in order.
+    const auto neuron = [](int pos) { return BYTES == 32 ? (pos & ~31) + PACKUS_MAP[pos & 31] : pos; };
     for (int b = 0; b < OUTPUT_BUCKETS; ++b)
         std::memset(net.l1wT[b][HIDDEN / 4], 0, sizeof(net.l1wT[b][HIDDEN / 4]));
-#endif
     for (int b = 0; b < OUTPUT_BUCKETS; ++b)
         for (int g = 0; g < HIDDEN / 4; ++g)
             for (int o = 0; o < L1_SIZE; ++o)
-                for (int k = 0; k < 4; ++k) net.l1wT[b][g][slot(o, k)] = net.l1w[b][o][neuron(4 * g + k)];
+                for (int k = 0; k < 4; ++k) net.l1wT[b][g][4 * o + k] = net.l1w[b][o][neuron(4 * g + k)];
     return true;
 }
 
