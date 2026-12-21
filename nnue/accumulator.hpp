@@ -101,6 +101,9 @@ struct alignas(64) Accumulator {
     uint8_t     nthreat;
     ThreatDelta threatDelta[ACC_MAX_THREATS];
 
+    // By value: the change is built in a register and stored whole.
+    __attribute__((always_inline)) void log(AccDelta d) noexcept { delta[ndelta++] = d; }
+
     // Weight row for one piece feature under an explicit basis: the live
     // perspectives use their own, the Finny cache rows hold a different one.
     [[nodiscard]] static inline const int16_t* rowFor(Basis basis, int p,

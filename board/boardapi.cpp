@@ -198,7 +198,7 @@ template<NNUE::AccDelta::Kind Kind, typename... Frame>
 __attribute__((always_inline))
 inline void Board::updateBB(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
     bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] ^= (1ULL << from) | (1ULL << to);
-    ((f.delta[f.ndelta++] = {Kind, piece, from, to}), ...);
+    (f.log({Kind, piece, from, to}), ...);
 }
 
 // Moves a piece between squares: mailbox, occupancy, its bitboard and frames.
