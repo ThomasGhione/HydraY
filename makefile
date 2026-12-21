@@ -80,10 +80,22 @@ WIN_CC = $(or $(shell command -v x86_64-w64-mingw32-gcc-posix 2>/dev/null),x86_6
 WIN_ARCH ?= -march=x86-64-v3
 # --stack: Engine lives on main's stack and every search thread recurses, so
 # they get the 8 MiB they have on Linux, not the 2 MiB of a PE default.
-WIN_PRODFLAGS = -std=c++23 -Wall -Wextra -Wpedantic -O3 $(WIN_ARCH) $(RELEASE_FLAGS) \
-		-fno-math-errno -fno-trapping-math -funroll-loops \
-		-static -static-libgcc -static-libstdc++ -fopenmp -flto=auto -fext-numeric-literals \
-		-Wl,--stack,8388608
+WIN_LINKFLAGS = -static -static-libgcc -static-libstdc++ -fopenmp -Wl,--stack,8388608
+WIN_CXXFLAGS = -std=c++23 -Wall -Wextra -Wpedantic -O3 $(WIN_ARCH) $(RELEASE_FLAGS) \
+		-fno-math-errno -fno-trapping-math -funroll-loops
+WIN_PRODFLAGS = $(WIN_CXXFLAGS) -flto=auto -fext-numeric-literals $(WIN_LINKFLAGS)
+# When CXX is clang and has its llvm-lto, clang compiles the Windows binary too,
+# with mingw's headers and linker: same nodes, 5 to 7% faster than GCC on the v3
+# targets, about 1% on v2. Without lld its driver links no bitcode, so llvm-lto
+# does that step. Emulated TLS, as GCC's: the Finny table needs 64-byte
+# alignment, which Windows does not promise for native TLS. WIN_LIBSTDCXX: the
+# headers of WIN_CXX's own thread model, not of whichever GCC clang finds.
+LLVM_LTO ?= $(if $(findstring clang,$(CXX)),$(wildcard $(dir $(realpath $(shell command -v $(CXX) 2>/dev/null)))llvm-lto))
+WIN_LIBSTDCXX = $(wildcard $(dir $(shell $(WIN_CXX) -print-libgcc-file-name))include/c++)
+WIN_CLANGFLAGS = --target=x86_64-w64-mingw32 --sysroot=$(patsubst %/bin/,%,$(dir $(shell command -v $(WIN_CXX) 2>/dev/null))) \
+		$(if $(WIN_LIBSTDCXX),-nostdinc++ -isystem $(WIN_LIBSTDCXX) -isystem $(WIN_LIBSTDCXX)/x86_64-w64-mingw32) \
+		$(WIN_CXXFLAGS) -fopenmp-simd -isystem $(ROOT_DIR)/script/clang -flto=full -ffp-contract=off \
+		-Wno-unused-command-line-argument
 
 # `make release`, Linux and Windows, static, without the tuning spins, each
 # target with its own object directory:
@@ -224,12 +236,25 @@ endif
 
 # Windows production build (cross-compile from Linux)
 # tbprobe.c compiled separately as C (not C++) to avoid name mangling issues
-prod_windows:
+WIN_BITCODE = $(patsubst $(ROOT_DIR)/%.cpp,$(OUTPUT_DIR)/win/%.bc,$(MAIN_SRC) $(ALL_MODULE_SRCS))
+prod_windows: $(if $(LLVM_LTO),$(WIN_BITCODE))
 	@printf "\nCompiling Windows binary..."
 	@mkdir -p $(OUTPUT_DIR)
+ifeq (,$(LLVM_LTO))
 	$(WIN_CC) -O3 $(WIN_ARCH) -std=c11 -Wall -c $(SYZYGY_C_SRC) -o $(OUTPUT_DIR)/tbprobe_win.o
 	$(WIN_CXX) $(WIN_PRODFLAGS) $(MAIN_SRC) $(ALL_MODULE_SRCS) $(OUTPUT_DIR)/tbprobe_win.o -o $(NAME_APP_WIN)
+else
+	$(CXX) $(subst c++23,c11,$(WIN_CLANGFLAGS)) -Wno-pedantic -x c -c $(SYZYGY_C_SRC) -o $(OUTPUT_DIR)/win/tbprobe.bc
+	$(LLVM_LTO) -O3 -emulated-tls -exported-symbol=main $(WIN_BITCODE) $(OUTPUT_DIR)/win/tbprobe.bc -o $(OUTPUT_DIR)/win/chess.o
+	$(WIN_CXX) $(WIN_LINKFLAGS) $(OUTPUT_DIR)/win/chess.o -o $(NAME_APP_WIN)
+endif
 	@printf "\nBuild completed: $(NAME_APP_WIN)\n\n"
+
+# Always rebuilt, like the one-command GCC build: no dependency files here.
+$(OUTPUT_DIR)/win/%.bc: $(ROOT_DIR)/%.cpp FORCE
+	@mkdir -p $(dir $@)
+	$(CXX) $(WIN_CLANGFLAGS) -c $< -o $@
+FORCE:
 
 # Release binaries in release/
 define release_isa
