@@ -52,13 +52,20 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <numeric>
+#include <functional>
 #include <thread>
 
 using namespace NNUE::Deep;
 using namespace NNUE::Deep::tools;
 
 namespace {
+
+// dst += src, element by element through an array.
+template<typename T>
+void add(T& dst, const T& src) noexcept {
+    if constexpr (std::is_array_v<T>) for (size_t i = 0; i < std::size(dst); ++i) add(dst[i], src[i]);
+    else dst += src;
+}
 
 struct Totals {
     double   loss[OUTPUT_BUCKETS] = {};
@@ -72,13 +79,8 @@ struct Totals {
     uint64_t result[3] = {};
 
     void merge(const Totals& o) noexcept {
-        for (int b = 0; b < OUTPUT_BUCKETS; ++b) {
-            loss[b]  += o.loss[b];
-            absErr[b] += o.absErr[b];
-            count[b] += o.count[b];
-        }
-        absScore += o.absScore;
-        for (int i = 0; i < 3; ++i) result[i] += o.result[i];
+        [&](auto... field) { (add(this->*field, o.*field), ...); }(
+            &Totals::loss, &Totals::absErr, &Totals::count, &Totals::absScore, &Totals::result);
     }
 };
 
@@ -257,9 +259,9 @@ int main(int argc, char** argv) {
     Totals all;
     for (const auto& p : partial) all.merge(p);
 
-    const uint64_t seen = std::accumulate(std::begin(all.count), std::end(all.count), uint64_t{0});
-    const double lossSum = std::accumulate(std::begin(all.loss), std::end(all.loss), 0.0);
-    const double errSum = std::accumulate(std::begin(all.absErr), std::end(all.absErr), 0.0);
+    const uint64_t seen = std::ranges::fold_left(all.count, uint64_t{0}, std::plus{});
+    const double lossSum = std::ranges::fold_left(all.loss, 0.0, std::plus{});
+    const double errSum = std::ranges::fold_left(all.absErr, 0.0, std::plus{});
     if (seen == 0) return fail(1, "no records read\n");
 
     const auto n1 = static_cast<double>(seen);

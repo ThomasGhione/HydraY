@@ -229,7 +229,7 @@ inline constexpr int contHistIndex(int pieceType, int toSq) noexcept {
 }
 // Row of a continuation table selected by `side` moving a pieceType to toSq.
 constexpr int16_t contHistRow(int side, int pieceType, int toSq) noexcept {
-    return static_cast<int16_t>((side * CONT_HIST_PIECE_TYPES + pieceType - 1) * CONT_HIST_PIECE_STRIDE + toSq);
+    return static_cast<int16_t>(side * CONT_HIST_ROW_SIZE + contHistIndex(pieceType, toSq));
 }
 
 // --- Move ordering scores ---
