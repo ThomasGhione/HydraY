@@ -51,24 +51,18 @@ namespace syzygy {
 
 namespace {
 
-// Pyrrhic takes LERF bitboards (a1 = 0); ours put a8 at 0, a vertical mirror.
-struct PyrrhicPosition {
-    uint64_t white, black, kings, queens, rooks, bishops, knights, pawns;
-    unsigned ep;
-    bool whiteToMove;
+// Pyrrhic takes LERF squares and bitboards (a1 = 0); ours put a8 at 0, a vertical mirror.
+unsigned epSquare(const chess::Board& b) noexcept {
+    return chess::isValidSquare(b.getEnPassant()) ? 56u ^ b.getEnPassant() : 0u;
+}
 
-    explicit PyrrhicPosition(const chess::Board& b) noexcept
-        : white(std::byteswap(b.sideOcc(0))), black(std::byteswap(b.sideOcc(1))),
-          kings(both(b, chess::Board::KING)), queens(both(b, chess::Board::QUEEN)),
-          rooks(both(b, chess::Board::ROOK)), bishops(both(b, chess::Board::BISHOP)),
-          knights(both(b, chess::Board::KNIGHT)), pawns(both(b, chess::Board::PAWN)),
-          ep(chess::isValidSquare(b.getEnPassant()) ? 56u ^ b.getEnPassant() : 0u),
-          whiteToMove(b.getActiveColor() == chess::Board::WHITE) {}
-
-    static uint64_t both(const chess::Board& b, int type) noexcept {
-        return std::byteswap(b.bb[type][0] | b.bb[type][1]);
-    }
-};
+// Calls a Pyrrhic probe: both sides, the pieces of each type, then rest.
+unsigned probe(auto* fn, const chess::Board& b, auto... rest) {
+    using enum chess::Board::piece_id;
+    return [&]<chess::Board::piece_id... Types>() {
+        return fn(std::byteswap(b.sideOcc(0)), std::byteswap(b.sideOcc(1)), std::byteswap(b.typesBB<Types>())..., rest...);
+    }.template operator()<KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN>();
+}
 
 } // namespace
 
@@ -94,24 +88,19 @@ int32_t SyzygyProber::wdlToScore(WDL wdl, int ply) noexcept {
 
 std::optional<WDL> SyzygyProber::probeWDL(const chess::Board& board) const {
     if (!inTBRange(board)) return std::nullopt;
-    const PyrrhicPosition p(board);
-    const unsigned result = tb_probe_wdl(p.white, p.black, p.kings, p.queens, p.rooks,
-                                         p.bishops, p.knights, p.pawns, p.ep, p.whiteToMove);
+    const unsigned result = probe(tb_probe_wdl, board, epSquare(board), board.getActiveColor() == chess::Board::WHITE);
     if (result == TB_RESULT_FAILED) return std::nullopt;
     return static_cast<WDL>(static_cast<int>(result) - 2);
 }
 
 std::vector<RootMove> SyzygyProber::probeRoot(const chess::Board& board) const {
     if (!inTBRange(board)) return {};
-    const PyrrhicPosition p(board);
-
     // tb_probe_root, not tb_probe_root_dtz: the latter collapses every win with
     // cnt50 + dtz <= 99 to TB_MAX_DTZ, so "promote in 1" and "shuffle for 30
     // plies" would rank the same. results[] carries each move's own DTZ.
     unsigned results[TB_MAX_MOVES + 1] = {0};
-    const unsigned r = tb_probe_root(p.white, p.black, p.kings, p.queens, p.rooks, p.bishops,
-                                     p.knights, p.pawns, static_cast<unsigned>(board.getHalfMoveClock()),
-                                     p.ep, p.whiteToMove, results);
+    const unsigned r = probe(tb_probe_root, board, static_cast<unsigned>(board.getHalfMoveClock()),
+                             epSquare(board), board.getActiveColor() == chess::Board::WHITE, results);
     if (r == TB_RESULT_FAILED || r == TB_RESULT_CHECKMATE || r == TB_RESULT_STALEMATE) return {};
 
     static constexpr uint8_t PROMOTION[8] = {0, chess::Board::QUEEN, chess::Board::ROOK,
