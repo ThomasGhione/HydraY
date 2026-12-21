@@ -211,7 +211,7 @@ public:
     uint64_t           getPiecesBitMap() const noexcept  { return occupancy; }
     void               rebuildBitboardsFromSquares() noexcept;
     // From-scratch NNUE accumulator recompute (no-op when no net is loaded).
-    // Incremental maintenance happens in addPieceToBB/removePieceFromBB.
+    // Incremental maintenance happens in updateBB.
     void               refreshNnueAccumulator() noexcept;
     // Computes the current position's accumulator if it is not yet, from the
     // nearest computed ancestor or the Finny table. Must be called with the
@@ -267,7 +267,6 @@ public:
 private:
     NNUE::Accumulator& frame(int i) const noexcept { return accFrames[static_cast<size_t>(i & (NNUE::ACC_FRAMES - 1))]; }
     inline NNUE::Accumulator& pushAccFrame() noexcept;
-    static inline void recordAcc(NNUE::Accumulator& f, NNUE::AccDelta delta) noexcept;
     // Logs the threats that `piece` on sq takes part in as appearing (Add) or
     // vanishing, with the board as it stands and the piece on sq.
     template<bool Add> void recordThreats(NNUE::Accumulator& f, uint8_t piece, uint8_t sq) noexcept;
@@ -279,11 +278,10 @@ private:
     void ensureNnueAccumulatorCleanSlow() const noexcept;
 
     // --- Private helpers: move execution ---
-    // Record: doMove logs the change in the new frame; undoMove only pops it.
     inline void set(uint8_t index, piece_id value) noexcept;
-    template<bool Record> inline void addPieceToBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
-    template<bool Record> inline void removePieceFromBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f = nullptr) noexcept;
-    template<bool Record> inline void relocate(uint8_t piece, uint8_t fromIndex, uint8_t toIndex, NNUE::Accumulator* f = nullptr) noexcept;
+    template<NNUE::AccDelta::Kind Kind, typename... Frame>
+    inline void updateBB(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept;
+    template<typename... Frame> inline void relocate(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept;
     inline void restoreState(const MoveState& st) noexcept;
     inline void passTurn(bool resetHalfMoves) noexcept;
     template<typename F>

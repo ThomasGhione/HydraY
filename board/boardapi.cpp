@@ -63,11 +63,6 @@ inline NNUE::Accumulator& Board::pushAccFrame() noexcept {
     return f;
 }
 
-__attribute__((always_inline))
-inline void Board::recordAcc(NNUE::Accumulator& f, NNUE::AccDelta delta) noexcept {
-    f.delta[f.ndelta++] = delta;
-}
-
 // Its attacks, the attacks on it, and the lines of the sliders that see sq,
 // which reach past sq exactly when the piece is not there. The masks leave out
 // the pairs that are never a feature.
@@ -196,30 +191,24 @@ void Board::recordReplacedThreats(NNUE::Accumulator& f, uint8_t oldPiece, uint8_
     });
 }
 
-template<bool Record>
+// A piece added (from == to), removed (from == to) or moved: one XOR on its
+// bitboard, which never holds a square it gains nor lacks one it loses. Every
+// frame given, doMove's one or undoMove's none, logs the change.
+template<NNUE::AccDelta::Kind Kind, typename... Frame>
 __attribute__((always_inline))
-inline void Board::addPieceToBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f) noexcept {
-    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] |= 1ULL << index;
-    if constexpr (Record) recordAcc(*f, {NNUE::AccDelta::Add, piece, index, 0});
+inline void Board::updateBB(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
+    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] ^= (1ULL << from) | (1ULL << to);
+    ((f.delta[f.ndelta++] = {Kind, piece, from, to}), ...);
 }
 
-template<bool Record>
+// Moves a piece between squares: mailbox, occupancy, its bitboard and frames.
+template<typename... Frame>
 __attribute__((always_inline))
-inline void Board::removePieceFromBB(uint8_t piece, uint8_t index, NNUE::Accumulator* f) noexcept {
-    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] &= ~(1ULL << index);
-    if constexpr (Record) recordAcc(*f, {NNUE::AccDelta::Remove, piece, index, 0});
-}
-
-// Moves a piece between squares: mailbox, occupancy, its bitboard (which never
-// holds the destination, so one XOR does both ends) and, in doMove, the frame.
-template<bool Record>
-__attribute__((always_inline))
-inline void Board::relocate(uint8_t piece, uint8_t fromIndex, uint8_t toIndex, NNUE::Accumulator* f) noexcept {
-    set(toIndex, static_cast<piece_id>(piece));
-    set(fromIndex, EMPTY);
-    occupancy = (occupancy | (1ULL << toIndex)) & ~(1ULL << fromIndex);
-    bb[piece & MASK_PIECE_TYPE][colorToIndex(piece)] ^= (1ULL << fromIndex) | (1ULL << toIndex);
-    if constexpr (Record) recordAcc(*f, {NNUE::AccDelta::Move, piece, fromIndex, toIndex});
+inline void Board::relocate(uint8_t piece, uint8_t from, uint8_t to, Frame&... f) noexcept {
+    set(to, static_cast<piece_id>(piece));
+    set(from, EMPTY);
+    occupancy = (occupancy | (1ULL << to)) & ~(1ULL << from);
+    updateBB<NNUE::AccDelta::Move>(piece, from, to, f...);
 }
 
 inline Board::MoveKind Board::classifyMoveKind(uint8_t movingType, uint8_t movingColor, uint8_t fromIndex,
@@ -313,12 +302,10 @@ inline void Board::doMoveByKind(NNUE::Accumulator& f, MoveState& st, uint8_t mov
         recordThreats<false>(f, st.capturedPiece, capIndex);
         set(capIndex, EMPTY);
         occupancy &= ~(1ULL << capIndex);
-        removePieceFromBB<true>(st.capturedPiece, capIndex, &f);
+        updateBB<NNUE::AccDelta::Remove>(st.capturedPiece, capIndex, capIndex, f);
     }
     recordThreats<false>(f, moving, fromIndex);
-    if constexpr (isCaptureKind(Kind)) {
-        removePieceFromBB<true>(destBefore, toIndex, &f);
-    }
+    if constexpr (isCaptureKind(Kind)) updateBB<NNUE::AccDelta::Remove>(destBefore, toIndex, toIndex, f);
     if constexpr (isPromotionKind(Kind)) {
         // Log Remove(pawn, from) + Add(placed, to) directly instead of relocating
         // the pawn to toIndex and immediately removing it, so no single move ever
@@ -326,15 +313,15 @@ inline void Board::doMoveByKind(NNUE::Accumulator& f, MoveState& st, uint8_t mov
         set(toIndex, static_cast<piece_id>(placed));
         set(fromIndex, EMPTY);
         occupancy = (occupancy | (1ULL << toIndex)) & ~(1ULL << fromIndex);
-        removePieceFromBB<true>(moving, fromIndex, &f);
-        addPieceToBB<true>(placed, toIndex, &f);
+        updateBB<NNUE::AccDelta::Remove>(moving, fromIndex, fromIndex, f);
+        updateBB<NNUE::AccDelta::Add>(placed, toIndex, toIndex, f);
     } else {
-        relocate<true>(moving, fromIndex, toIndex, &f);
+        relocate(moving, fromIndex, toIndex, f);
         if constexpr (Kind == MoveKind::Castling) {
             const Castling& c = castlingTo(toIndex);
             recordThreats<true>(f, moving, toIndex);
             recordThreats<false>(f, rook, c.rook);
-            relocate<true>(rook, c.rook, c.rookTo, &f);
+            relocate(rook, c.rook, c.rookTo, f);
             recordThreats<true>(f, rook, c.rookTo);
         }
     }
@@ -349,21 +336,21 @@ template<Board::MoveKind Kind>
 inline void Board::undoMoveByKind(const MoveState& st, uint8_t pieceOnTo, uint8_t fromIndex, uint8_t toIndex) noexcept {
     if constexpr (isPromotionKind(Kind)) {
         const uint8_t pawn = PAWN | (pieceOnTo & MASK_COLOR);
-        removePieceFromBB<false>(pieceOnTo, toIndex);
-        addPieceToBB<false>(pawn, toIndex);
+        updateBB<NNUE::AccDelta::Remove>(pieceOnTo, toIndex, toIndex);
+        updateBB<NNUE::AccDelta::Add>(pawn, toIndex, toIndex);
         set(toIndex, static_cast<piece_id>(pawn));
         pieceOnTo = pawn;
     }
-    relocate<false>(pieceOnTo, toIndex, fromIndex);
+    relocate(pieceOnTo, toIndex, fromIndex);
     if constexpr (Kind == MoveKind::EnPassant || isCaptureKind(Kind)) {
         const uint8_t sq = (Kind == MoveKind::EnPassant) ? enPassantVictim(pieceOnTo, toIndex) : toIndex;
         set(sq, static_cast<piece_id>(st.capturedPiece));
         occupancy |= 1ULL << sq;
-        addPieceToBB<false>(st.capturedPiece, sq);
+        updateBB<NNUE::AccDelta::Add>(st.capturedPiece, sq, sq);
     }
     if constexpr (Kind == MoveKind::Castling) {
         const Castling& c = castlingTo(toIndex);
-        relocate<false>(get(c.rookTo), c.rookTo, c.rook);
+        relocate(get(c.rookTo), c.rookTo, c.rook);
     }
 }
 
