@@ -36,9 +36,12 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #if defined(__AVX2__)
@@ -70,13 +73,30 @@ struct PieceEntry {
     uint8_t sq; // LERF in stm view
 };
 
-// The side to move's view: its king's basis, the opponent's, and the pieces.
+// The pieces in the side to move's view, and the king basis of the two
+// perspectives: the side to move's and the opponent's.
 struct NormPos {
-    int        usFlip = 0, usBase = 0;
-    int        themFlip = 0, themBase = 0;
+    int        flip[2] = {}, base[2] = {};
     int        outBucket = 0;
     int        count = 0;
     PieceEntry pieces[64]{};
+
+    // Call last: the kings, each in its own view, and the piece count's bucket.
+    void finish(int ownUs, int ownThem) noexcept {
+        for (int p = 0; p < 2; ++p) {
+            flip[p] = kingFlip(p ? ownThem : ownUs);
+            base[p] = kingFeatureBase(p ? ownThem : ownUs);
+        }
+        outBucket = (count - 2) / BUCKET_DIVISOR;
+    }
+    // Piece i as perspective p sees it: its index (0-11, own pieces first) and square.
+    struct View { uint8_t piece, sq; };
+    View view(int p, int i) const noexcept {
+        const PieceEntry& e = pieces[i];
+        return {static_cast<uint8_t>((e.isOpp != (p == 1) ? 6 : 0) + e.type), static_cast<uint8_t>(e.sq ^ (p ? 56 : 0) ^ flip[p])};
+    }
+    // The l0 row of piece i in perspective p.
+    int feature(int p, int i) const noexcept { return base[p] + view(p, i).piece * 64 + view(p, i).sq; }
 };
 
 // False on a malformed FEN (a missing king).
@@ -99,13 +119,7 @@ inline bool parseFenNormPos(const std::string& fen, NormPos& out) noexcept {
                                    static_cast<uint8_t>(blackToMove ? sq ^ 56 : sq)};
     }
     if (wk < 0 || bk < 0) return false;
-    const int ownUs = blackToMove ? (bk ^ 56) : wk;
-    const int ownThem = blackToMove ? wk : (bk ^ 56);
-    out.usFlip    = kingFlip(ownUs);
-    out.usBase    = kingFeatureBase(ownUs);
-    out.themFlip  = kingFlip(ownThem);
-    out.themBase  = kingFeatureBase(ownThem);
-    out.outBucket = (out.count - 2) / BUCKET_DIVISOR;
+    out.finish(blackToMove ? bk ^ 56 : wk, blackToMove ? wk : bk ^ 56);
     return true;
 }
 
@@ -113,27 +127,19 @@ inline bool parseFenNormPos(const std::string& fen, NormPos& out) noexcept {
 // already the opponent king in its own view.
 inline NormPos recordToNormPos(const Record& r) noexcept {
     NormPos out;
-    out.usFlip   = kingFlip(r.ksq);
-    out.usBase   = kingFeatureBase(r.ksq);
-    out.themFlip = kingFlip(r.oppKsq);
-    out.themBase = kingFeatureBase(r.oppKsq);
     for (const int sq : pieces::bits(r.occ)) {
         if (out.count >= 32) break;
         const uint8_t nibble = (r.pcs[out.count / 2] >> (4 * (out.count & 1))) & 0xF;
         out.pieces[out.count++] = {static_cast<uint8_t>(nibble & 7), (nibble & 8) != 0, static_cast<uint8_t>(sq)};
     }
-    out.outBucket = (out.count - 2) / BUCKET_DIVISOR;
+    out.finish(r.ksq, r.oppKsq);
     return out;
 }
 
 // Calls f(us, them) with the l0 row of each perspective for every piece.
 template<class F>
 void forEachFeature(const NormPos& pos, F&& f) {
-    for (int i = 0; i < pos.count; ++i) {
-        const PieceEntry& pe = pos.pieces[i];
-        f(pos.usBase + (((pe.isOpp ? 384 : 0) + pe.type * 64 + pe.sq) ^ pos.usFlip),
-          pos.themBase + (((pe.isOpp ? 0 : 384) + pe.type * 64 + (pe.sq ^ 56)) ^ pos.themFlip));
-    }
+    for (int i = 0; i < pos.count; ++i) f(pos.feature(0, i), pos.feature(1, i));
 }
 
 // Up to `count` records from record `offset` of a file, fewer at its end.
@@ -209,30 +215,22 @@ inline void addThreatPerspective(const uint8_t* board, uint64_t occ, uint8_t sqV
 // rawL0t (the on-disk i8 weights) is given.
 inline void accumulatePos(const NetworkDeep& net, const int8_t* rawL0t, const NormPos& pos,
                           int16_t* __restrict us, int16_t* __restrict them) noexcept {
-    std::memcpy(us, net.l0b, sizeof(net.l0b));
-    std::memcpy(them, net.l0b, sizeof(net.l0b));
-    forEachFeature(pos, [&](int u, int t) {
-        addRow(us, net.l0w[u]);
-        addRow(them, net.l0w[t]);
-    });
-    if (rawL0t == nullptr) return;
-
-    uint8_t board0[64], board1[64];
-    uint64_t occ0 = 0, occ1 = 0;
-    struct ViewPiece { uint8_t sq0, p0, sq1, p1; } viewPieces[64];
-    for (int i = 0; i < pos.count; ++i) {
-        const PieceEntry& pe = pos.pieces[i];
-        ViewPiece& v = viewPieces[i];
-        v = {static_cast<uint8_t>(pe.sq ^ pos.usFlip), static_cast<uint8_t>((pe.isOpp ? 6 : 0) + pe.type),
-             static_cast<uint8_t>(pe.sq ^ 56 ^ pos.themFlip), static_cast<uint8_t>((pe.isOpp ? 0 : 6) + pe.type)};
-        board0[v.sq0] = v.p0;
-        board1[v.sq1] = v.p1;
-        occ0 |= 1ULL << v.sq0;
-        occ1 |= 1ULL << v.sq1;
-    }
-    for (int i = 0; i < pos.count; ++i) {
-        addThreatPerspective(board0, occ0, viewPieces[i].sq0, viewPieces[i].p0, rawL0t, us);
-        addThreatPerspective(board1, occ1, viewPieces[i].sq1, viewPieces[i].p1, rawL0t, them);
+    int16_t* const accs[2] = {us, them};
+    for (int p = 0; p < 2; ++p) {
+        std::memcpy(accs[p], net.l0b, sizeof(net.l0b));
+        uint8_t board[64];
+        uint64_t occ = 0;
+        for (int i = 0; i < pos.count; ++i) {
+            addRow(accs[p], net.l0w[pos.feature(p, i)]);
+            const auto [piece, sq] = pos.view(p, i);
+            board[sq] = piece;
+            occ |= 1ULL << sq;
+        }
+        if (rawL0t == nullptr) continue;
+        for (int i = 0; i < pos.count; ++i) {
+            const auto [piece, sq] = pos.view(p, i);
+            addThreatPerspective(board, occ, sq, piece, rawL0t, accs[p]);
+        }
     }
 }
 
@@ -263,8 +261,29 @@ template<class R>
 
 inline double sigmoid(double x) noexcept { return 1.0 / (1.0 + std::exp(-x)); }
 
-inline bool parseU64(const char* s, uint64_t& out) {
-    return std::from_chars(s, s + std::strlen(s), out).ec == std::errc{};
+// A command-line value as the type of out; false on a malformed uint64_t.
+template<typename T>
+bool parseValue(const char* s, T& out) {
+    if constexpr (std::is_same_v<T, uint64_t>) return std::from_chars(s, s + std::strlen(s), out).ec == std::errc{};
+    else if constexpr (std::is_same_v<T, std::string>) out = s;
+    else if constexpr (std::is_floating_point_v<T>) out = std::atof(s);
+    else out = std::atoi(s);
+    return true;
+}
+
+// "--name value" on the command line and the field it sets.
+template<typename T> struct Option { std::string_view name; T& field; };
+
+// argv from `first` on as options, in any order. False if one is unknown or malformed.
+template<typename... T>
+bool parseOptions(int argc, char** argv, int first, Option<T>... options) {
+    for (int i = first; i < argc; i += 2) {
+        bool ok = true;
+        if (i + 1 == argc || !((argv[i] == options.name && (ok = parseValue(argv[i + 1], options.field), true)) || ...))
+            return fail(false, "unknown option: %s\n", argv[i]);
+        if (!ok) return false;
+    }
+    return true;
 }
 
 } // namespace NNUE::Deep::tools

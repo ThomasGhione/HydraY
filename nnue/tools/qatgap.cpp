@@ -113,13 +113,7 @@ bool loadWeights(const char* path, FloatNet& net) {
 int main(int argc, char** argv) {
     if (argc < 4) return fail(2, "usage: qatgap <weights.bin> <quantised.bin> <data.bin> [--offset N] [--count N]\n");
     uint64_t offset = 0, count = 600'000;
-    for (int i = 4; i < argc; ++i) {
-        const std::string a = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (a == "--offset" && hasValue)     { if (!parseU64(argv[++i], offset)) return 2; }
-        else if (a == "--count" && hasValue) { if (!parseU64(argv[++i], count)) return 2; }
-        else return fail(2, "unknown option: %s\n", a.c_str());
-    }
+    if (!parseOptions(argc, argv, 4, Option{"--offset", offset}, Option{"--count", count})) return 2;
 
     static FloatNet fl;
     if (!loadWeights(argv[1], fl)) return fail(1, "cannot read %s as bullet weights\n", argv[1]);

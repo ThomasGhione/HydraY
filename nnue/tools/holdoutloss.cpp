@@ -199,18 +199,9 @@ int main(int argc, char** argv) {
     const std::string dataPath = argv[2];
 
     Options opt;
-    for (int i = 3; i < argc; ++i) {
-        const std::string a = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (a == "--offset" && hasValue)       { if (!parseU64(argv[++i], opt.offset)) return 2; }
-        else if (a == "--count" && hasValue)   { if (!parseU64(argv[++i], opt.count)) return 2; }
-        else if (a == "--selfcheck" && hasValue) { if (!parseU64(argv[++i], opt.selfcheck)) return 2; }
-        else if (a == "--threads" && hasValue) { opt.threads = std::atoi(argv[++i]); }
-        else if (a == "--wdl" && hasValue)     { opt.blend = std::atof(argv[++i]); }
-        else if (a == "--dumpevals" && hasValue) { opt.dumpEvals = argv[++i]; }
-        else if (a == "--scale" && hasValue)   { opt.scale = std::atof(argv[++i]); }
-        else return fail(2, "unknown option: %s\n", a.c_str());
-    }
+    if (!parseOptions(argc, argv, 3, Option{"--offset", opt.offset}, Option{"--count", opt.count},
+                      Option{"--selfcheck", opt.selfcheck}, Option{"--threads", opt.threads}, Option{"--wdl", opt.blend},
+                      Option{"--dumpevals", opt.dumpEvals}, Option{"--scale", opt.scale})) return 2;
     if (opt.blend < 0.0 || opt.blend > 1.0 || opt.scale <= 0.0) return fail(2, "wdl must be in [0,1] and scale positive\n");
 
     // Format by file size, exactly as the engine's activateEmbedded does.

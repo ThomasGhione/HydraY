@@ -149,7 +149,7 @@ void localSearch(const std::vector<Bits>& zero, size_t words, std::vector<int>& 
 int main(int argc, char** argv) {
     if (argc < 4) return fail(2, "usage: reorder <in.nnue> <positions.fen|data.bin> <out.nnue> [max_positions]\n");
     uint64_t limit = 0;
-    if (argc > 4 && (!parseU64(argv[4], limit) || limit == 0)) return fail(2, "invalid max_positions: %s\n", argv[4]);
+    if (argc > 4 && (!parseValue(argv[4], limit) || limit == 0)) return fail(2, "invalid max_positions: %s\n", argv[4]);
 
     auto net = std::make_unique<NetworkDeep>();
     std::vector<int8_t> rawL0t;
