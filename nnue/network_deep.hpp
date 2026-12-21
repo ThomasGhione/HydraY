@@ -134,10 +134,7 @@ struct alignas(64) NetworkDeep {
 // The order packus_epi16 leaves a block's 32 bytes in, relative to the source:
 // the two middle quarters come out swapped. Used by l1wT and by the consistency
 // check between the two paths.
-inline constexpr int PACKUS_MAP[32] = {
-     0,  1,  2,  3,  4,  5,  6,  7, 16, 17, 18, 19, 20, 21, 22, 23,
-     8,  9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31,
-};
+inline constexpr auto PACKUS_MAP = pieces::table<32>([](int i) { return i >= 8 && i < 24 ? i ^ 24 : i; });
 
 inline constexpr size_t THREAT_BYTES = static_cast<size_t>(THREAT_FEATURES) * HIDDEN * sizeof(int8_t);
 

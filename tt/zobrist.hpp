@@ -20,6 +20,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 
 #include "../board/board.hpp"
@@ -34,25 +35,14 @@ struct Tables {
     std::array<uint64_t, 8> enPassant;   // by file
 };
 
-// Fixed-seed xorshift64*, run at compile time.
-constexpr Tables makeTables() noexcept {
-    Tables t{};
-    uint64_t state = 0x123456789ABCDEF0ULL;
-    const auto next = [&state] {
+// A fixed-seed xorshift64* fills the fields in order, at compile time.
+inline constexpr Tables TABLES = std::bit_cast<Tables>(
+    pieces::table<sizeof(Tables) / sizeof(uint64_t)>([state = uint64_t{0x123456789ABCDEF0}](int) mutable {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
         return state * 0x2545F4914F6CDD1DULL;
-    };
-    for (auto& squares : t.pieces)
-        for (uint64_t& key : squares) key = next();
-    t.sideToMove = next();
-    for (uint64_t& key : t.castling) key = next();
-    for (uint64_t& key : t.enPassant) key = next();
-    return t;
-}
-
-inline constexpr Tables TABLES = makeTables();
+    }));
 
 // The en-passant file is hashed only when a pawn of the side to move can
 // pseudo-legally capture there.

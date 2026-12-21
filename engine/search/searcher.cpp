@@ -47,20 +47,17 @@ EvalCache evalCache;
 
 // LMR_REDUCTIONS[depth][moveIndex], at least 1: two logs per LMR candidate
 // otherwise.
-int8_t LMR_REDUCTIONS[LMR_MAX_DEPTH][MAX_MOVES];
+std::array<std::array<int8_t, MAX_MOVES>, LMR_MAX_DEPTH> LMR_REDUCTIONS;
 
 } // namespace
 
 void clearEvalCache() noexcept { evalCache.clear(); }
 
 void rebuildSearchDerivedTables() noexcept {
-    const double lmrC = static_cast<double>(LMR_C_PERCENT) / 100.0;
-    for (int d = 0; d < LMR_MAX_DEPTH; ++d) {
-        for (size_t m = 0; m < MAX_MOVES; ++m) {
-            const double raw = (d == 0 || m == 0) ? 1.0 : __builtin_log(d) * __builtin_log(static_cast<double>(m)) / lmrC;
-            LMR_REDUCTIONS[d][m] = static_cast<int8_t>(std::max(1, static_cast<int>(raw)));
-        }
-    }
+    LMR_REDUCTIONS = pieces::table<LMR_MAX_DEPTH, MAX_MOVES>([lmrC = LMR_C_PERCENT / 100.0](int d, int m) {
+        const double raw = (d == 0 || m == 0) ? 1.0 : __builtin_log(d) * __builtin_log(m) / lmrC;
+        return static_cast<int8_t>(std::max(1, static_cast<int>(raw)));
+    });
 }
 
 // Built once at startup; the UCI layer rebuilds after writing a spin.

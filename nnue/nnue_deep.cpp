@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <numeric>
 #include <vector>
 
 namespace NNUE::Deep {
@@ -55,14 +56,8 @@ int32_t forwardScalar(const NetworkDeep& net,
     pairwise(accNtm, hl1 + PAIRWISE_OUT);
 
     int32_t sums[L1_SIZE];
-    for (int o = 0; o < L1_SIZE; ++o) {
-        const int8_t* row = net.l1w[outputBucket][o];
-        int32_t sum = 0;
-        for (int i = 0; i < HIDDEN; ++i) {
-            sum += hl1[i] * static_cast<int32_t>(row[i]);
-        }
-        sums[o] = sum;
-    }
+    for (int o = 0; o < L1_SIZE; ++o)
+        sums[o] = std::inner_product(hl1, hl1 + HIDDEN, net.l1w[outputBucket][o], int32_t{0});
     return outputLayer(net, sums, outputBucket);
 }
 

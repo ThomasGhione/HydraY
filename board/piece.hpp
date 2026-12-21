@@ -23,6 +23,7 @@
 #include <bit>
 #include <cstdint>
 #include <iterator>
+#include <utility>
 
 #include "coords.hpp"
 
@@ -159,22 +160,17 @@ struct Slider {
     static constexpr auto& DIRS = IsRook ? ROOK_DIRS : BISHOP_DIRS;
     static constexpr std::array<uint64_t, 64> EMPTY_ATTACKS =
         table<64>([](int sq) { return slidingAttacks(sq, 0ULL, DIRS); });
-    static constexpr std::array<MagicParams, 64> PARAMS = [] {
-        std::array<MagicParams, 64> params{};
-        uint32_t offset = 0;
-        for (int sq = 0; sq < 64; ++sq) {
-            const uint64_t edges = (0xFF000000000000FFULL & ~(0xFFULL << (8 * chess::rank(sq))))
-                                 | (0x8181818181818181ULL & ~(0x0101010101010101ULL << chess::file(sq)));
-            params[sq].mask = EMPTY_ATTACKS[sq] & ~edges;
-            params[sq].offset = offset;
+    static constexpr auto PARAMS = table<64>([offset = 0u](int sq) mutable {
+        const uint64_t edges = (0xFF000000000000FFULL & ~(0xFFULL << (8 * chess::rank(sq))))
+                             | (0x8181818181818181ULL & ~(0x0101010101010101ULL << chess::file(sq)));
+        const uint64_t mask = EMPTY_ATTACKS[sq] & ~edges;
+        const int bits = std::popcount(mask);
+        return MagicParams{.mask = mask, .offset = std::exchange(offset, offset + (1u << bits)),
 #if !defined(__BMI2__)
-            params[sq].shift = 64 - std::popcount(params[sq].mask);
-            params[sq].magic = (IsRook ? ROOK_MAGICS : BISHOP_MAGICS)[sq];
+                           .shift = 64u - bits, .magic = (IsRook ? ROOK_MAGICS : BISHOP_MAGICS)[sq],
 #endif
-            offset += 1u << std::popcount(params[sq].mask);
-        }
-        return params;
-    }();
+        };
+    });
     static constexpr size_t SIZE = PARAMS[63].offset + (size_t{1} << std::popcount(PARAMS[63].mask));
     static inline std::array<uint64_t, SIZE> lookup;
 

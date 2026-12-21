@@ -49,14 +49,10 @@ inline constexpr uint64_t BACK_RANKS = 0xFF000000000000FFULL;
 // from there.
 constexpr uint64_t emptyBoardAttacks(int piece, int sq) noexcept {
     const int e = sq ^ 56;
-    switch (piece % 6) {
-        case PAWN:   return (BACK_RANKS >> sq & 1) ? 0 : std::byteswap(pieces::PAWN_ATTACKS[piece / 6][e]);
-        case KNIGHT: return std::byteswap(pieces::KNIGHT_ATTACKS[e]);
-        case BISHOP: return std::byteswap(pieces::Bishop::EMPTY_ATTACKS[e]);
-        case ROOK:   return std::byteswap(pieces::Rook::EMPTY_ATTACKS[e]);
-        case QUEEN:  return std::byteswap(pieces::Bishop::EMPTY_ATTACKS[e] | pieces::Rook::EMPTY_ATTACKS[e]);
-        default:     return std::byteswap(pieces::KING_ATTACKS[e]);
-    }
+    const uint64_t diagonal = pieces::Bishop::EMPTY_ATTACKS[e], orthogonal = pieces::Rook::EMPTY_ATTACKS[e];
+    const uint64_t byType[] = {(BACK_RANKS >> sq & 1) ? 0 : pieces::PAWN_ATTACKS[piece / 6][e], pieces::KNIGHT_ATTACKS[e],
+                               diagonal, orthogonal, diagonal | orthogonal, pieces::KING_ATTACKS[e]};
+    return std::byteswap(byType[piece % 6]);
 }
 
 inline constexpr auto EMPTY_BOARD_ATTACKS = pieces::table<12, 64>(emptyBoardAttacks);
