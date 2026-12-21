@@ -308,11 +308,10 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
     const int8_t* add[NNUE::MAX_ACTIVE_THREATS];
     int na = 0;
     const NNUE::ThreatPerspective tp(p, flip);
-    const uint64_t queens = bb[QUEEN][0] | bb[QUEEN][1];
-    const uint64_t kings  = bb[KING][0] | bb[KING][1];
     const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
     // Every piece of `side` and Type, against the victims its type can have.
-    const auto emit = [&]<uint8_t Type>(int side, uint64_t victims) {
+    const auto emit = [&]<uint8_t Type>(int side) {
+        const uint64_t victims = occupancy & ~unpaired<Type, true>(side);
         for (const uint8_t from : pieces::bits(bb[Type][side])) {
             const int fromView = from ^ tp.toView;
             const uint64_t targets = victims & (Type == PAWN ? pieces::PAWN_ATTACKS[side][from]
@@ -327,15 +326,9 @@ void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) co
             }
         }
     };
-    for (int side = 0; side < 2; ++side) {
-        const uint64_t validOcc = occupancy ^ bb[KING][side ^ 1];
-        emit.template operator()<PAWN>(side, occupancy ^ (bb[BISHOP][0] | bb[BISHOP][1] | queens | kings));
-        emit.template operator()<KNIGHT>(side, validOcc);
-        emit.template operator()<BISHOP>(side, validOcc ^ queens);
-        emit.template operator()<ROOK>(side, validOcc ^ queens);
-        emit.template operator()<QUEEN>(side, validOcc);
-        emit.template operator()<KING>(side, occupancy ^ (queens | kings));
-    }
+    [&]<uint8_t... Types>(std::integer_sequence<uint8_t, Types...>) {
+        for (int side = 0; side < 2; ++side) (emit.template operator()<Types + 1>(side), ...);
+    }(std::make_integer_sequence<uint8_t, 6>{});
     applyMixed(row, src, nullptr, 0, nullptr, 0, nullptr, 0, add, na, weightPrefetch);
 }
 

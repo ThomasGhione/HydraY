@@ -254,6 +254,14 @@ public:
     // The pieces of these types, of one side or of both.
     template<piece_id... Types> uint64_t typesBB(int side) const noexcept { return (bb[Types][side] | ...); }
     template<piece_id... Types> uint64_t typesBB() const noexcept { return ((bb[Types][0] | bb[Types][1]) | ...); }
+    // The pieces a Type of `side` has no threat feature with, as the attacker or
+    // as the victim (threats::pairIsFeature).
+    template<uint8_t Type, bool Attacks> uint64_t unpaired(int side) const noexcept {
+        return [&]<int... P>(std::integer_sequence<int, P...>) {
+            return ((NNUE::threats::pairIsFeature(Attacks ? Type - 1 : P, Attacks ? P : Type - 1)
+                     ? 0 : bb[P % 6 + 1][side ^ (P >= 6)]) | ...);
+        }(std::make_integer_sequence<int, 12>{});
+    }
     uint64_t sideOcc(int side) const noexcept { return typesBB<PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING>(side); }
 
 private:

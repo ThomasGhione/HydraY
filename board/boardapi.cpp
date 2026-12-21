@@ -80,74 +80,28 @@ struct ThreatMasks {
 
 // What any piece on sq shares, computed once for both pieces of a replacement.
 struct SquareThreatInputs {
-    uint64_t occupancy;
-    const std::array<std::array<uint64_t, 2>, 7>& bb;
+    const Board& b;
     uint8_t sq;
-    uint64_t rookOcc;
-    uint64_t bishopOcc;
-    uint64_t queens;
-    uint64_t kings;
-    uint64_t sliders;
-    uint64_t knightAtks;
-    uint64_t slidersAndKnights;
+    uint64_t occ, rookOcc, bishopOcc, sliders, attackers;
 
     __attribute__((always_inline))
-    static SquareThreatInputs collect(uint8_t sq, uint64_t occupancy,
-                                      const std::array<std::array<uint64_t, 2>, 7>& bb) noexcept {
-        const uint64_t rookOcc    = pieces::Rook::attacks(sq, occupancy) & occupancy;
-        const uint64_t bishopOcc  = pieces::Bishop::attacks(sq, occupancy) & occupancy;
-        const uint64_t queens     = bb[Board::QUEEN][0] | bb[Board::QUEEN][1];
-        const uint64_t kings      = bb[Board::KING][0]  | bb[Board::KING][1];
-        const uint64_t sliders    = (rookOcc   & (bb[Board::ROOK][0]   | bb[Board::ROOK][1]   | queens))
-                                  | (bishopOcc & (bb[Board::BISHOP][0] | bb[Board::BISHOP][1] | queens));
-        const uint64_t knightAtks = pieces::KNIGHT_ATTACKS[sq] & (bb[Board::KNIGHT][0] | bb[Board::KNIGHT][1]);
-        return {occupancy, bb, sq, rookOcc, bishopOcc, queens, kings, sliders,
-                knightAtks, sliders | knightAtks};
-    }
+    SquareThreatInputs(const Board& board, uint8_t square) noexcept
+        : b(board), sq(square), occ(b.getPiecesBitMap()),
+          rookOcc(pieces::Rook::attacks(sq, occ) & occ), bishopOcc(pieces::Bishop::attacks(sq, occ) & occ),
+          sliders((rookOcc & b.typesBB<Board::ROOK, Board::QUEEN>()) | (bishopOcc & b.typesBB<Board::BISHOP, Board::QUEEN>())),
+          attackers(sliders | (pieces::KNIGHT_ATTACKS[sq] & b.typesBB<Board::KNIGHT>())
+                    | (pieces::KING_ATTACKS[sq] & b.typesBB<Board::KING>())
+                    | (pieces::PAWN_ATTACKS[1][sq] & b.bb[Board::PAWN][0]) | (pieces::PAWN_ATTACKS[0][sq] & b.bb[Board::PAWN][1])) {}
 
-    __attribute__((always_inline))
-    uint64_t pawnAtks() const noexcept {
-        return (pieces::PAWN_ATTACKS[1][sq] & bb[Board::PAWN][0])
-             | (pieces::PAWN_ATTACKS[0][sq] & bb[Board::PAWN][1]);
-    }
-
-    __attribute__((always_inline))
-    uint64_t kingAtks() const noexcept {
-        return pieces::KING_ATTACKS[sq] & kings;
-    }
-
-    __attribute__((always_inline))
-    ThreatMasks masksFor(uint8_t piece) const noexcept {
-        // Opponent king bitboard: (WHITE & MASK_COLOR) >> 3 == 1 (BLACK), and vice versa.
-        const auto oppKing = [&]() noexcept { return bb[Board::KING][(piece & Board::MASK_COLOR) >> 3]; };
-        switch (piece & Board::MASK_PIECE_TYPE) {
-            case Board::PAWN: {
-                const uint64_t nonTargets = bb[Board::BISHOP][0] | bb[Board::BISHOP][1] | queens | kings;
-                return {pieces::PAWN_ATTACKS[Board::colorToIndex(piece)][sq] & (occupancy ^ nonTargets),
-                        slidersAndKnights | pawnAtks() | kingAtks()};
-            }
-            case Board::KNIGHT:
-                return {pieces::KNIGHT_ATTACKS[sq] & (occupancy ^ oppKing()),
-                        slidersAndKnights | pawnAtks() | kingAtks()};
-            case Board::BISHOP:
-                return {bishopOcc & ~(queens | oppKing()),
-                        slidersAndKnights | kingAtks()};
-            case Board::ROOK:
-                return {rookOcc & ~(queens | oppKing()),
-                        slidersAndKnights | pawnAtks() | kingAtks()};
-            case Board::QUEEN: {
-                const uint64_t occRays = rookOcc | bishopOcc;
-                return {occRays & ~oppKing(), (occRays & queens) | knightAtks};
-            }
-            default: { // KING
-                // Checks (* -> opp K) are excluded, so only friendly sliders/knights defending own K remain.
-                const int c = Board::colorToIndex(piece);
-                const uint64_t ownMinorMajor = bb[Board::KNIGHT][c] | bb[Board::BISHOP][c]
-                                             | bb[Board::ROOK][c]   | bb[Board::QUEEN][c];
-                return {pieces::KING_ATTACKS[sq] & (occupancy ^ (queens | kings)),
-                        slidersAndKnights & ownMinorMajor};
-            }
-        }
+    template<uint8_t Type = Board::PAWN>
+    __attribute__((always_inline)) ThreatMasks masksFor(uint8_t type, int side) const noexcept {
+        if constexpr (Type < Board::KING) if (type != Type) return masksFor<Type + 1>(type, side);
+        const uint64_t hits = Type == Board::PAWN ? pieces::PAWN_ATTACKS[side][sq]
+                            : Type == Board::BISHOP ? bishopOcc
+                            : Type == Board::ROOK ? rookOcc
+                            : Type == Board::QUEEN ? rookOcc | bishopOcc
+                            : Type == Board::KNIGHT ? pieces::KNIGHT_ATTACKS[sq] : pieces::KING_ATTACKS[sq];
+        return {hits & occ & ~b.unpaired<Type, true>(side), attackers & ~b.unpaired<Type, false>(side)};
     }
 };
 
@@ -198,8 +152,8 @@ __attribute__((always_inline)) inline void pushThreats(const Board& b, Push& pus
 template<bool Add>
 __attribute__((noinline))
 void Board::recordThreats(NNUE::Accumulator& f, uint8_t piece, uint8_t sq) noexcept {
-    const SquareThreatInputs in = SquareThreatInputs::collect(sq, occupancy, bb);
-    const ThreatMasks m = in.masksFor(piece);
+    const SquareThreatInputs in(*this, sq);
+    const ThreatMasks m = in.masksFor(piece & MASK_PIECE_TYPE, colorToIndex(piece));
     // At most 8 victims, 19 attackers and 8 lines: 35 deltas.
     emitWithin<35>(f, [&] { return std::popcount(m.victims) + std::popcount(m.attackers) + std::popcount(in.sliders); },
                    [&](auto& push) {
@@ -222,9 +176,9 @@ void Board::recordThreats(NNUE::Accumulator& f, uint8_t piece, uint8_t sq) noexc
 
 __attribute__((noinline))
 void Board::recordReplacedThreats(NNUE::Accumulator& f, uint8_t oldPiece, uint8_t newPiece, uint8_t sq) noexcept {
-    const SquareThreatInputs in = SquareThreatInputs::collect(sq, occupancy, bb);
-    const ThreatMasks was = in.masksFor(oldPiece);
-    const ThreatMasks is = in.masksFor(newPiece);
+    const SquareThreatInputs in(*this, sq);
+    const ThreatMasks was = in.masksFor(oldPiece & MASK_PIECE_TYPE, colorToIndex(oldPiece));
+    const ThreatMasks is = in.masksFor(newPiece & MASK_PIECE_TYPE, colorToIndex(newPiece));
     // At most 2 * (8 + 19) = 54 deltas.
     emitWithin<54>(f, [&] { return std::popcount(was.victims) + std::popcount(is.victims)
                                  + std::popcount(was.attackers) + std::popcount(is.attackers); },
