@@ -34,10 +34,8 @@
 #include <cstring>
 #include <utility>
 
-#if defined(__AVX2__)
+#if defined(__SSE4_1__)
 #include <immintrin.h>
-#elif defined(__SSE4_1__)
-#include <smmintrin.h>
 #endif
 
 #include "network.hpp"
@@ -133,31 +131,60 @@ struct alignas(64) Accumulator {
         if (second) prefetchLines<1>(row + 64);
     }
 
+    // One vector register of 16-bit lanes, modular like the row. A tile of a
+    // row is what stays in eight of them while every weight row is added in.
 #if defined(__AVX2__)
-    __attribute__((always_inline)) static inline __m256i load(const void* p) noexcept {
-        return _mm256_loadu_si256(static_cast<const __m256i*>(p));
-    }
-    template<bool Add>
-    __attribute__((always_inline)) static inline __m256i accum(__m256i acc, __m256i d) noexcept {
-        if constexpr (Add) return _mm256_add_epi16(acc, d);
-        else               return _mm256_sub_epi16(acc, d);
-    }
+    static constexpr int LANES = 16;
+#else
+    static constexpr int LANES = 8;
+#endif
+    static constexpr int TILE = 8 * LANES;
+    static_assert(HIDDEN % TILE == 0);
+    using Lanes [[gnu::vector_size(2 * LANES)]] = uint16_t;
 
-    // x... (the registers of a tile, 16 i16 each) +/-= the same tile of every row.
+    // A register of a row's weights, i8 ones widened.
+    template<typename W>
+    __attribute__((always_inline)) static inline Lanes load(const W* p) noexcept {
+#if defined(__SSE4_1__) && !defined(__AVX2__)
+        // GCC 13 widens eight bytes in two halves through the generic conversion.
+        if constexpr (sizeof(W) == 1) return reinterpret_cast<Lanes>(_mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
+#endif
+        using Raw [[gnu::vector_size(LANES * sizeof(W)), gnu::aligned(1), gnu::may_alias]] = W;
+        return __builtin_convertvector(*reinterpret_cast<const Raw*>(p), Lanes);
+    }
+    __attribute__((always_inline)) static inline void store(int16_t* p, Lanes x) noexcept { std::memcpy(p, &x, sizeof(x)); }
     template<bool Add>
+    __attribute__((always_inline)) static inline Lanes accum(Lanes acc, Lanes d) noexcept { return Add ? acc + d : acc - d; }
+
+    // x... (the registers of a tile) +/-= the same tile of every row.
+    template<bool Add, typename W>
     __attribute__((always_inline))
-    static inline void applyWeightList(const int16_t* const* __restrict rows, int n, int b, auto&... x) noexcept {
+    static inline void applyWeightList(const W* const* __restrict rows, int n, int b, auto&... x) noexcept {
         const auto each = [&](auto weights) __attribute__((always_inline)) {
-            int at = b;
-            ((x = accum<Add>(x, weights(at)), at += 16), ...);
+            int at = 0;
+            ((x = accum<Add>(x, weights(at)), at += LANES), ...);
         };
         int k = 0;
-        // Two rows summed first: half the dependency chain on x.
-        for (; k + 1 < n; k += 2)
-            each([p0 = rows[k], p1 = rows[k + 1]](int at) noexcept { return _mm256_add_epi16(load(p0 + at), load(p1 + at)); });
-        if (k < n) each([p = rows[k]](int at) noexcept { return load(p + at); });
+        // With AVX2 two rows summed first: half the dependency chain on x.
+        for (; LANES == 16 && k + 1 < n; k += 2)
+            each([p0 = rows[k] + b, p1 = rows[k + 1] + b](int at) noexcept { return load(p0 + at) + load(p1 + at); });
+        for (; k < n; ++k) each([p = rows[k] + b](int at) noexcept { return load(p + at); });
     }
 
+    // row = f(src), a tile at a time: f(b, x...) updates the registers x of the tile at b.
+    template<typename F>
+    __attribute__((always_inline)) static inline void forTiles(int16_t* row, const int16_t* src, F&& f) noexcept {
+        #pragma GCC unroll 1
+        for (int b = 0; b < HIDDEN; b += TILE)
+            [&]<int... I>(std::integer_sequence<int, I...>) __attribute__((always_inline)) {
+                [&](auto... x) __attribute__((always_inline)) {
+                    f(b, x...);
+                    (store(&row[b] + LANES * I, x), ...);
+                }(load(&src[b] + LANES * I)...);
+            }(std::make_integer_sequence<int, 8>{});
+    }
+
+#if defined(__AVX2__)
     // Threat rows in the layout loadFromMemory gives them: a lane of block j
     // is 256 * w[16 + i] + w[i] + 128 exactly. r sums the lanes and q their
     // high bytes, so no row is widened; applyMixedRows takes w[i] back as
@@ -165,7 +192,9 @@ struct alignas(64) Accumulator {
     template<bool Add, bool Prefetch>
     __attribute__((always_inline))
     static inline void applyThreatList(const int8_t* const* __restrict rows, int n, int b,
-                                       __m256i (&r)[4], __m256i (&q)[4]) noexcept {
+                                       Lanes (&r)[4], Lanes (&q)[4]) noexcept {
+        const auto lanes = [&](int at, int j) noexcept { return load(reinterpret_cast<const int16_t*>(rows[at] + b + 32 * j)); };
+        const auto high = [](Lanes w) noexcept { return reinterpret_cast<Lanes>(reinterpret_cast<__v16hi>(w) >> 8); };
         if constexpr (Prefetch) {
             if (b + 128 < HIDDEN)
                 for (int k = 0; k < n; ++k) prefetchLines<2>(rows[k] + b + 128);
@@ -173,89 +202,17 @@ struct alignas(64) Accumulator {
         int k = 0;
         for (; k + 1 < n; k += 2)
             for (int j = 0; j < 4; ++j) {
-                const __m256i w0 = load(rows[k] + b + 32 * j);
-                const __m256i w1 = load(rows[k + 1] + b + 32 * j);
-                r[j] = accum<Add>(r[j], _mm256_add_epi16(w0, w1));
-                q[j] = accum<Add>(q[j], _mm256_add_epi16(_mm256_srai_epi16(w0, 8), _mm256_srai_epi16(w1, 8)));
+                const Lanes w0 = lanes(k, j), w1 = lanes(k + 1, j);
+                r[j] = accum<Add>(r[j], w0 + w1);
+                q[j] = accum<Add>(q[j], high(w0) + high(w1));
             }
         if (k < n)
             for (int j = 0; j < 4; ++j) {
-                const __m256i w = load(rows[k] + b + 32 * j);
+                const Lanes w = lanes(k, j);
                 r[j] = accum<Add>(r[j], w);
-                q[j] = accum<Add>(q[j], _mm256_srai_epi16(w, 8));
+                q[j] = accum<Add>(q[j], high(w));
             }
     }
-#else
-#if defined(__SSE4_1__)
-    // row = src - psub + padd - tsub + tadd (row may be src), a tile of 64
-    // lanes at a time in eight registers while every row is added in. Threat
-    // rows are i8: two at once, their bytes are interleaved and each pair is
-    // added with maddubs against ones, one shuffle per two rows. Not with
-    // clang: without VEX the extra moves make it slower than widening each row.
-    __attribute__((always_inline))
-    static inline void applyTiles(int16_t* row, const int16_t* src, const int16_t* const* psub, int ns,
-                                  const int16_t* const* padd, int na, const int8_t* const* tsub, int tns,
-                                  const int8_t* const* tadd, int tna) noexcept {
-        constexpr int TILE = 64, V = TILE / 8;
-        static_assert(HIDDEN % TILE == 0);
-#if defined(__clang__)
-        constexpr bool paired = false;
-#else
-        constexpr bool paired = true;
-#endif
-        const __m128i ones = _mm_set1_epi8(1);
-        const auto ld = [](const void* at) noexcept { return _mm_loadu_si128(static_cast<const __m128i*>(at)); };
-        for (int b = 0; b < HIDDEN; b += TILE) {
-            __m128i x[V];
-            for (int j = 0; j < V; ++j) x[j] = ld(src + b + 8 * j);
-            for (int k = 0; k < ns; ++k)
-                for (int j = 0; j < V; ++j) x[j] = _mm_sub_epi16(x[j], ld(psub[k] + b + 8 * j));
-            for (int k = 0; k < na; ++k)
-                for (int j = 0; j < V; ++j) x[j] = _mm_add_epi16(x[j], ld(padd[k] + b + 8 * j));
-            const auto threats = [&]<bool Add>(const int8_t* const* rows, int n) noexcept {
-                const auto acc = [](__m128i v, __m128i w) noexcept { return Add ? _mm_add_epi16(v, w) : _mm_sub_epi16(v, w); };
-                int k = 0;
-                if constexpr (paired) {
-                    for (; k + 1 < n; k += 2)
-                        for (int j = 0; j < V; j += 2) {
-                            const __m128i w0 = ld(rows[k] + b + 8 * j), w1 = ld(rows[k + 1] + b + 8 * j);
-                            x[j] = acc(x[j], _mm_maddubs_epi16(ones, _mm_unpacklo_epi8(w0, w1)));
-                            x[j + 1] = acc(x[j + 1], _mm_maddubs_epi16(ones, _mm_unpackhi_epi8(w0, w1)));
-                        }
-                }
-                for (; k < n; ++k)
-                    for (int j = 0; j < V; ++j)
-                        x[j] = acc(x[j], _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(rows[k] + b + 8 * j))));
-            };
-            threats.template operator()<false>(tsub, tns);
-            threats.template operator()<true>(tadd, tna);
-            for (int j = 0; j < V; ++j) _mm_storeu_si128(reinterpret_cast<__m128i*>(row + b + 8 * j), x[j]);
-        }
-    }
-#else
-    // row = src - psub + padd - tsub + tadd (row may be src), one tile at a
-    // time: the compiler vectorises the loop over a tile, not the one over the rows.
-    __attribute__((always_inline))
-    static inline void applyTiles(int16_t* row, const int16_t* src, const int16_t* const* psub, int ns,
-                                  const int16_t* const* padd, int na, const int8_t* const* tsub, int tns,
-                                  const int8_t* const* tadd, int tna) noexcept {
-        constexpr int TILE = 64;
-        static_assert(HIDDEN % TILE == 0);
-        for (int b = 0; b < HIDDEN; b += TILE) {
-            int16_t x[TILE];
-            for (int i = 0; i < TILE; ++i) x[i] = src[b + i];
-            for (int k = 0; k < ns; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - psub[k][b + i]);
-            for (int k = 0; k < na; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + padd[k][b + i]);
-            for (int k = 0; k < tns; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] - tsub[k][b + i]);
-            for (int k = 0; k < tna; ++k)
-                for (int i = 0; i < TILE; ++i) x[i] = static_cast<int16_t>(x[i] + tadd[k][b + i]);
-            for (int i = 0; i < TILE; ++i) row[b + i] = x[i];
-        }
-    }
-#endif
 #endif
 
     // row += add - sub over rows of i16 piece weights. Any number of rows
@@ -266,27 +223,16 @@ struct alignas(64) Accumulator {
                                  const int16_t* const* __restrict sub, int ns,
                                  const int16_t* const* __restrict add, int na) noexcept {
         if (ns == 0 && na == 0) return;
-#if defined(__AVX2__)
-        constexpr int TILE = 128;
-        static_assert(HIDDEN % TILE == 0);
-        for (int b = 0; b < HIDDEN; b += TILE) {
+        forTiles(row, row, [&](int b, auto&... x) __attribute__((always_inline)) {
             if constexpr (Prefetch) {
                 if (b + TILE < HIDDEN) {
                     for (int k = 0; k < ns; ++k) prefetchLines<4>(sub[k] + b + TILE);
                     for (int k = 0; k < na; ++k) prefetchLines<4>(add[k] + b + TILE);
                 }
             }
-            [&]<int... I>(std::integer_sequence<int, I...>) __attribute__((always_inline)) {
-                [&](auto... x) __attribute__((always_inline)) {
-                    applyWeightList<false>(sub, ns, b, x...);
-                    applyWeightList<true>(add, na, b, x...);
-                    (_mm256_storeu_si256(reinterpret_cast<__m256i*>(row + b + 16 * I), x), ...);
-                }(load(row + b + 16 * I)...);
-            }(std::make_integer_sequence<int, TILE / 16>{});
-        }
-#else
-        applyTiles(row, row, sub, ns, add, na, nullptr, 0, nullptr, 0);
-#endif
+            applyWeightList<false>(sub, ns, b, x...);
+            applyWeightList<true>(add, na, b, x...);
+        });
     }
 
     // row = src - psub + padd - tsub + tadd in one pass: S and A piece rows
@@ -297,9 +243,7 @@ struct alignas(64) Accumulator {
                                       const int8_t* const* __restrict tsub, int tns,
                                       const int8_t* const* __restrict tadd, int tna) noexcept {
 #if defined(__AVX2__)
-        constexpr int TILE = 128;
-        static_assert(HIDDEN % TILE == 0);
-        const __m256i bias = _mm256_set1_epi16(static_cast<int16_t>(128 * (tna - tns)));
+        const auto bias = static_cast<uint16_t>(128 * (tna - tns));
         for (int b = 0; b < HIDDEN; b += TILE) {
             if constexpr (Prefetch) {
                 if (b + TILE < HIDDEN) {
@@ -307,30 +251,25 @@ struct alignas(64) Accumulator {
                     for (int k = 0; k < A; ++k) prefetchLines<4>(padd[k] + b + TILE);
                 }
             }
-            __m256i r[4], q[4];
-            for (int j = 0; j < 4; ++j) r[j] = q[j] = _mm256_setzero_si256();
+            Lanes r[4] = {}, q[4] = {};
             applyThreatList<false, Prefetch>(tsub, tns, b, r, q);
             applyThreatList<true, Prefetch>(tadd, tna, b, r, q);
             for (int j = 0; j < 4; ++j) {
                 const int o = b + 32 * j;
-                __m256i lo = _mm256_sub_epi16(_mm256_sub_epi16(r[j], _mm256_slli_epi16(q[j], 8)), bias);
-                __m256i hi = q[j];
-                lo = _mm256_add_epi16(lo, load(src + o));
-                hi = _mm256_add_epi16(hi, load(src + o + 16));
-                for (int k = 0; k < S; ++k) {
-                    lo = _mm256_sub_epi16(lo, load(psub[k] + o));
-                    hi = _mm256_sub_epi16(hi, load(psub[k] + o + 16));
-                }
-                for (int k = 0; k < A; ++k) {
-                    lo = _mm256_add_epi16(lo, load(padd[k] + o));
-                    hi = _mm256_add_epi16(hi, load(padd[k] + o + 16));
-                }
-                _mm256_storeu_si256(reinterpret_cast<__m256i*>(row + o), lo);
-                _mm256_storeu_si256(reinterpret_cast<__m256i*>(row + o + 16), hi);
+                Lanes lo = r[j] - (q[j] << 8) - bias + load(src + o), hi = q[j] + load(src + o + 16);
+                applyWeightList<false>(psub, S, o, lo, hi);
+                applyWeightList<true>(padd, A, o, lo, hi);
+                store(row + o, lo);
+                store(row + o + 16, hi);
             }
         }
 #else
-        applyTiles(row, src, psub, S, padd, A, tsub, tns, tadd, tna);
+        forTiles(row, src, [&](int b, auto&... x) __attribute__((always_inline)) {
+            applyWeightList<false>(psub, S, b, x...);
+            applyWeightList<true>(padd, A, b, x...);
+            applyWeightList<false>(tsub, tns, b, x...);
+            applyWeightList<true>(tadd, tna, b, x...);
+        });
 #endif
     }
 };
