@@ -145,14 +145,13 @@ constexpr int32_t REPETITION_DRAW_ADVANTAGE_THRESHOLD = materialToEval(PIECE_VAL
 // first and then these in score order: jump straight to them. Equal scores keep
 // the normal path, because their order depends on the swaps of the quiet picks.
 // Returns false, leaving the picker untouched, when that cannot be guaranteed.
-bool skipToLosingCaptures(MovePicker& picker, const Board& b,
-                          chess::Square enPassant, int promotionRank) noexcept {
+bool skipToLosingCaptures(MovePicker& picker, MoveClassifier classify) noexcept {
     Move tailMoves[MAX_MOVES];
     int32_t tailScores[MAX_MOVES];
     int n = 0;
     for (int i = picker.currentIndex; i < picker.moves.size; ++i) {
         const Move& mv = picker.moves[i];
-        const MoveTraits t = moveTraits(b, mv, enPassant, promotionRank);
+        const MoveTraits t = classify(mv);
         if (!t.isPromotion && !t.isCapture) continue;
         const int32_t score = picker.score(i);
         if (picker.seePending[i] != SeePending::Final || score >= -CAPTURE_BASE_SCORE) return false;
@@ -275,7 +274,6 @@ void clearHelperHistories() noexcept {
 
 struct SearchContext {
     const Move* previousMove {};
-    int16_t* contHistEntry   {};
     int      depth;
     int      ply;
     int32_t  staticEval      {};
@@ -289,7 +287,7 @@ struct SearchContext {
     // high. Always false at PV nodes.
     bool     cutNode         {};
     uint64_t threats         {};
-    std::array<int16_t*, CONT_X_N> contX {};
+    ContRows contHist        {};
 };
 
 struct SearchMoveResult {
@@ -360,14 +358,9 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
     bool searchedAnyMove = false;
 
     struct QuietEntry { uint8_t from; uint8_t to; uint8_t pieceType; };
-    constexpr int MAX_QUIETS_TRACKED = 64;
-    QuietEntry searchedQuiets[MAX_QUIETS_TRACKED];
-    int numSearchedQuiets = 0;
-
     struct CaptureEntry { uint8_t to; uint8_t victimType; };
-    constexpr int MAX_CAPTURES_TRACKED = 32;
-    CaptureEntry searchedCaptures[MAX_CAPTURES_TRACKED];
-    int numSearchedCaptures = 0;
+    FixedList<QuietEntry, 64> searchedQuiets;
+    FixedList<CaptureEntry, 32> searchedCaptures;
 
     // Interior non-PV node past the root: the gate for futility, LMP, history and SEE pruning.
     const bool interiorNonPv = !PV && !ctx.inCheck && ctx.ply > 0;
@@ -378,8 +371,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
 
     const int usSide = Board::colorToIndex(ctx.activeColor);
     const int oppKingSq = std::countr_zero(b.bb[Board::KING][usSide ^ 1]);
-    const chess::Square enPassant = b.getEnPassant();
-    const int promotionRank = Board::promotionRank(ctx.activeColor == Board::WHITE);
+    const MoveClassifier classify(b);
     const uint8_t oppColor = Board::oppositeColor(ctx.activeColor);
     bool prunedAny = false;
     bool lmpSkipTried = false;
@@ -400,7 +392,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         if (chess::isValidSquare(ctx.excludedMove.from) && m.sameFromTo(ctx.excludedMove)) continue;
 
         const bool isFirstMove = (moveIndex == 0);
-        const MoveTraits t = moveTraits(b, m, enPassant, promotionRank);
+        const MoveTraits t = classify(m);
         const bool isQuietMove = !t.isCapture && !t.isPromotion;
         // Always the last term of a rule: it costs two magic lookups, and every
         // cheaper term rejects far more often.
@@ -413,7 +405,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             pruned(&SearchStats::prunedLmp);
             if (!lmpSkipTried) {
                 lmpSkipTried = true;
-                skipToLosingCaptures(movePicker, b, enPassant, promotionRank);
+                skipToLosingCaptures(movePicker, classify);
             }
             continue;
         }
@@ -423,8 +415,7 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         }
         // Late quiets with a very negative history rarely raise alpha at low depth.
         if (isQuietMove && interiorNonPv && ctx.depth >= 1 && ctx.depth <= 3 && moveIndex > 0
-            && runtime.history[usSide][(ctx.threats >> m.from) & 1][(ctx.threats >> m.to) & 1][m.from][m.to]
-               < HISTORY_PRUNE_THRESHOLD[ctx.depth]) {
+            && quietCell(runtime.history[usSide], ctx.threats, m.from, m.to) < HISTORY_PRUNE_THRESHOLD[ctx.depth]) {
             pruned(&SearchStats::prunedHistory);
             continue;
         }
@@ -467,8 +458,8 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             reduction += !ctx.improving + (ctx.cutNode ? LMR_CUT_BONUS : 0);
             // History signs: the few quiets above zero fail high several times as often.
             if (isQuietMove) {
-                const int n = (runtime.history[usSide][(ctx.threats >> m.from) & 1][(ctx.threats >> m.to) & 1][m.from][m.to] > 0)
-                            + (ctx.contHistEntry != nullptr && ctx.contHistEntry[contHistIndex(t.fromType, m.to)] > 0);
+                const int n = (quietCell(runtime.history[usSide], ctx.threats, m.from, m.to) > 0)
+                            + (ctx.contHist[0] != nullptr && ctx.contHist[0][contHistIndex(t.fromType, m.to)] > 0);
                 reduction += LMR_BAD_HIST - LMR_GOOD_HIST * n;
             }
             reduction = std::clamp(reduction, 1, childDepth - 1);
@@ -496,12 +487,8 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
         searchedAnyMove = true;
         if (runtime.isInterrupted()) break;
 
-        if (isQuietMove && numSearchedQuiets < MAX_QUIETS_TRACKED) {
-            searchedQuiets[numSearchedQuiets++] = {m.from, m.to, static_cast<uint8_t>(t.fromType)};
-        }
-        if (t.isCapture && numSearchedCaptures < MAX_CAPTURES_TRACKED) {
-            searchedCaptures[numSearchedCaptures++] = {m.to, static_cast<uint8_t>(t.victimType)};
-        }
+        if (isQuietMove && !searchedQuiets.is_full()) searchedQuiets.emplace_back(m.from, m.to, t.fromType);
+        if (t.isCapture && !searchedCaptures.is_full()) searchedCaptures.emplace_back(m.to, t.victimType);
 
         if (score > best) {
             best = score;
@@ -516,14 +503,9 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             const int32_t bonus = (ctx.depth + 1) * (ctx.depth + 1) * HIST_BONUS_PCT / 100;
             // A quiet move's butterfly and continuation history, for the bonus and the malus alike.
             const auto quietHistory = [&](int from, int to, int pieceType, int32_t delta) {
-                applyHistoryGravity(runtime.history[usSide][(ctx.threats >> from) & 1][(ctx.threats >> to) & 1][from][to],
-                                    delta, MAX_HISTORY);
-                if (ctx.contHistEntry != nullptr)
-                    applyHistoryGravity(ctx.contHistEntry[contHistIndex(pieceType, to)], delta, MAX_HISTORY);
-                for (int k = 0; k < CONT_X_N; ++k) {
-                    if (ctx.contX[k] != nullptr)
-                        applyHistoryGravity(ctx.contX[k][contHistIndex(pieceType, to)], delta, MAX_HISTORY);
-                }
+                applyHistoryGravity(quietCell(runtime.history[usSide], ctx.threats, from, to), delta, MAX_HISTORY);
+                for (int16_t* row : ctx.contHist)
+                    if (row != nullptr) applyHistoryGravity(row[contHistIndex(pieceType, to)], delta, MAX_HISTORY);
             };
             if (t.isCapture) {
                 int16_t* cell = runtime.captureHistory[usSide][m.to][t.victimType];
@@ -543,9 +525,9 @@ SearchMoveResult searchMoves(Board& b, MovePicker& movePicker, const SearchConte
             }
             // Malus to the moves searched before the cutoff; the cutoff move
             // itself is the last tracked entry of its kind and is spared.
-            for (int i = 0; i < numSearchedQuiets - isQuietMove; ++i)
+            for (int i = 0; i < searchedQuiets.size - isQuietMove; ++i)
                 quietHistory(searchedQuiets[i].from, searchedQuiets[i].to, searchedQuiets[i].pieceType, -bonus);
-            for (int i = 0; i < numSearchedCaptures - t.isCapture; ++i) {
+            for (int i = 0; i < searchedCaptures.size - t.isCapture; ++i) {
                 int16_t* cell = runtime.captureHistory[usSide][searchedCaptures[i].to][searchedCaptures[i].victimType];
                 applyHistoryGravity(cell[0], -bonus, MAX_CAPTURE_HISTORY);
                 applyHistoryGravity(cell[1], -bonus, MAX_CAPTURE_HISTORY);
@@ -710,20 +692,17 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         }
     }
 
-    int16_t* contHistEntry = nullptr;
-    if (previousMove != nullptr && previousMove->to < 64) {
-        const int prevPiece = b.get(previousMove->to) & Board::MASK_PIECE_TYPE;
-        if constexpr (kDebugChecks) {
-            if (prevPiece == 0) std::cout << "contHist: EMPTY square under previousMove->to\n";
-        }
-        contHistEntry = &runtime.contHist[side ^ 1][prevPiece - 1][previousMove->to][0][0];
+    // The root passes its children no previous move: they read no 1-ply row.
+    ContRows contHist;
+    for (int k = 0; k < CONT_N; ++k) {
+        const int p = ply - CONT_PLIES[k];
+        const int row = (p >= (k == 0)) ? runtime.contRowStack[p] : -1;
+        contHist[k] = (row >= 0) ? &runtime.contHist[k][row * CONT_HIST_ROW_SIZE] : nullptr;
     }
-
-    std::array<int16_t*, CONT_X_N> contX;
-    for (int k = 0; k < CONT_X_N; ++k) {
-        const int p = ply - CONT_X_PLIES[k];
-        const int row = (p >= 0) ? runtime.contRowStack[p] : -1;
-        contX[k] = (row >= 0) ? &runtime.contHistX[k][row * CONT_HIST_ROW_SIZE] : nullptr;
+    if constexpr (kDebugChecks) {
+        const int16_t* expected = previousMove == nullptr ? nullptr : &runtime.contHist[0][CONT_HIST_ROW_SIZE
+            * contHistRow(side ^ 1, b.get(previousMove->to) & Board::MASK_PIECE_TYPE, previousMove->to)];
+        if (contHist[0] != expected) std::cout << "contHist: the 1-ply row is not previousMove's\n";
     }
 
     MovePicker movePicker;
@@ -732,17 +711,16 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
 
     bool hasHashMove = false;
     const uint64_t threats = b.attackedBy(side ^ 1);
-    Sorter::scoreLegalMoves(movePicker, ply, b, runtime, tte.move, previousMove, &hasHashMove, contHistEntry, threats,
-                            contX.data());
+    Sorter::scoreLegalMoves(movePicker, ply, b, runtime, tte.move, previousMove, &hasHashMove, threats, contHist);
     // Without a verified hash move: no singular extension, and IIR reduces:
     // one ply of depth at PV and cut nodes, else one more LMR ply.
     const bool iirNode = !hasHashMove && depth >= 6 && ply > 0;
     const bool iirDepth = !hasHashMove && depth >= IIR_MIN_DEPTH && ply > 0 && (PV || cutNode);
     if (iirDepth) --depth;
     SearchContext ctx{
-        previousMove, contHistEntry, depth, ply, staticEval,
+        previousMove, depth, ply, staticEval,
         hasHashMove ? singularExtension : 0, excludedMove, activeColor, inCheck,
-        iirNode && !iirDepth, improving, cutNode && !PV, threats, contX
+        iirNode && !iirDepth, improving, cutNode && !PV, threats, contHist
     };
 
     const SearchMoveResult result = searchMoves<PV>(b, movePicker, ctx, alpha, beta, runtime, allowHeuristicUpdates);
@@ -756,8 +734,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     // A capture best move says more about the capture than about the eval.
     if (!inCheck && !hasExcludedMove && allowHeuristicUpdates && std::abs(best) < TB_WIN_BOUND) {
         const bool raisedAlpha = best > alpha;
-        const bool bestIsCapture = raisedAlpha
-            && moveTraits(b, result.move, b.getEnPassant(), Board::promotionRank(activeColor == Board::WHITE)).isCapture;
+        const bool bestIsCapture = raisedAlpha && MoveClassifier(b)(result.move).isCapture;
         const int32_t target = (!raisedAlpha && result.pruned) ? alpha : best;
         if (!bestIsCapture && (target > eval.corrected) == raisedAlpha) {
             const int64_t step = int64_t{target - eval.corrected} * depth
@@ -851,7 +828,7 @@ Move getBestMove(Board& rootBoard, const MoveList& moves, SearchRuntime& runtime
     MovePicker ordered;
     ordered.moves = moves;
     Sorter::scoreLegalMoves(ordered, 0, rootBoard, runtime, runtime.transpositionTable->probeEntry(rootBoard.getHash()).move,
-                            nullptr, nullptr, nullptr, rootBoard.attackedBy(Board::colorToIndex(rootBoard.getActiveColor()) ^ 1));
+                            nullptr, nullptr, rootBoard.attackedBy(Board::colorToIndex(rootBoard.getActiveColor()) ^ 1));
     ordered.fullSort(); // the root iterates the list directly
 
     // ply 2 compares against the root, which never writes slot 0 itself;

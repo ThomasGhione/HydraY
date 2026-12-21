@@ -521,8 +521,7 @@ uint64_t playOneGame(WorkerContext& w, uint64_t nodesPerMove, bool endgameSeed) 
             return 0;
         }
 
-        const engine::MoveTraits traits =
-            engine::moveTraits(b, best, b.getEnPassant(), Board::promotionRank(active == Board::WHITE));
+        const engine::MoveTraits traits = engine::MoveClassifier(b)(best);
         const bool isTactical = traits.isCapture || traits.isPromotion;
         // Seeded games clamp a mate score instead of dropping it: "completely
         // winning" is the right target for a won ending.

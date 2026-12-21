@@ -27,34 +27,37 @@
 
 inline constexpr size_t MAX_MOVES = 218;
 
-// Fixed-capacity move list over raw storage: a fresh list initialises no
-// moves, and a copy moves only the live prefix.
-struct MoveList {
-    struct alignas(chess::Move) Storage { std::byte bytes[sizeof(chess::Move)]; };
-    Storage data[MAX_MOVES];
+// Fixed-capacity list over raw storage: a fresh list initialises no element,
+// and a copy moves only the live prefix. For trivially copyable elements.
+template<typename T, size_t Capacity>
+struct FixedList {
+    struct alignas(T) Storage { std::byte bytes[sizeof(T)]; };
+    Storage data[Capacity];
     int size = 0;
 
-    MoveList() noexcept = default;
-    MoveList(const MoveList& other) noexcept { *this = other; }
-    inline MoveList& operator=(const MoveList& other) noexcept {
+    FixedList() noexcept = default;
+    FixedList(const FixedList& other) noexcept { *this = other; }
+    inline FixedList& operator=(const FixedList& other) noexcept {
         if (this != &other) {
             size = other.size;
-            std::memcpy(data, other.data, static_cast<size_t>(size) * sizeof(chess::Move));
+            std::memcpy(data, other.data, static_cast<size_t>(size) * sizeof(T));
         }
         return *this;
     }
 
     template<typename... Args>
     inline void emplace_back(Args&&... args) noexcept {
-        new (&data[size]) chess::Move(std::forward<Args>(args)...);
+        new (&data[size]) T(std::forward<Args>(args)...);
         ++size;
     }
 
-    inline chess::Move& operator[](size_t i) noexcept { return begin()[i]; }
-    inline const chess::Move& operator[](size_t i) const noexcept { return begin()[i]; }
-    inline chess::Move* begin() noexcept { return reinterpret_cast<chess::Move*>(data); }
-    inline chess::Move* end() noexcept { return begin() + size; }
-    inline const chess::Move* begin() const noexcept { return reinterpret_cast<const chess::Move*>(data); }
-    inline const chess::Move* end() const noexcept { return begin() + size; }
+    inline T& operator[](size_t i) noexcept { return begin()[i]; }
+    inline const T& operator[](size_t i) const noexcept { return begin()[i]; }
+    inline T* begin() noexcept { return reinterpret_cast<T*>(data); }
+    inline T* end() noexcept { return begin() + size; }
+    inline const T* begin() const noexcept { return reinterpret_cast<const T*>(data); }
+    inline const T* end() const noexcept { return begin() + size; }
     [[nodiscard]] inline bool is_empty() const noexcept { return size == 0; }
+    [[nodiscard]] inline bool is_full() const noexcept { return size == static_cast<int>(Capacity); }
 };
+using MoveList = FixedList<chess::Move, MAX_MOVES>;

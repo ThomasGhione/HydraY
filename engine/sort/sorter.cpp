@@ -45,8 +45,7 @@ struct MoveOrderingContext {
     const int16_t (*history)[2][64][64];
     uint64_t threats;
     const int16_t (*captureHistory)[7][CAPTURE_HISTORY_SLOTS];
-    const int16_t* contHistEntry;
-    const int16_t* contX[CONT_X_N];
+    ContRows contHist;
     uint16_t killer0Ft;
     uint16_t killer1Ft;
     uint16_t counterFt;      // 0xFFFF = none (never matches any legal move)
@@ -67,7 +66,6 @@ constexpr int32_t promotionGain(uint8_t promotionType) noexcept {
     return (promotionType == Board::EMPTY) ? 0 : PIECE_VALUES[promotionType] - PIECE_VALUES[Board::PAWN];
 }
 
-template<bool HasContHist>
 __attribute__((always_inline))
 inline int32_t scoreMove(const MoveOrderingContext& ctx, const chess::Move& m, uint16_t ft,
                          const MoveTraits& t) noexcept {
@@ -85,13 +83,9 @@ inline int32_t scoreMove(const MoveOrderingContext& ctx, const chess::Move& m, u
     if (t.isPromotion) return PROMOTION_BASE_SCORE + PIECE_VALUES[m.promotionType];
 
     const int ci = contHistIndex(t.fromType, m.to);
-    int32_t score = clampHist(ctx.history[(ctx.threats >> m.from) & 1][(ctx.threats >> m.to) & 1][m.from][m.to]);
-    if constexpr (HasContHist) {
-        score += clampHist(ctx.contHistEntry[ci]) / 2;
-    }
-    for (int k = 0; k < CONT_X_N; ++k) {
-        if (ctx.contX[k] != nullptr) score += clampHist(ctx.contX[k][ci]) / 2;
-    }
+    int32_t score = clampHist(quietCell(ctx.history, ctx.threats, m.from, m.to));
+    for (const int16_t* row : ctx.contHist)
+        if (row != nullptr) score += clampHist(row[ci]) / 2;
     // Capped at the butterfly + 1-ply maximum: the extra terms lift no quiet past a killer.
     return std::min(score, HISTORY_SCORE_MAX + HISTORY_SCORE_MAX / 2);
 }
@@ -167,79 +161,56 @@ bool givesCheckAfterQuietMoveFast(const Board& b, const chess::Move& m,
     return Board::attackersOf(static_cast<uint8_t>(oppKingSq), usSide, (occ & ~fromBit) | toBit, after) != 0;
 }
 
-template<bool HasContHist>
-static void scoreLegalMovesImpl(MovePicker& picker, const Board& b, const MoveOrderingContext& ctx,
-                                uint16_t hashFt, uint8_t hashPromo, int promotionRank,
-                                chess::Square enPassant, bool* outHashMoveIsLegal) noexcept {
+void scoreLegalMoves(MovePicker& picker, int ply, const Board& b, const SearchRuntime& runtime,
+                     uint16_t encodedHashMove, const chess::Move* previousMove,
+                     bool* outHashMoveIsLegal, uint64_t threats, const ContRows& contHist) noexcept {
+    picker.board = &b;
+    const int usSide = Board::colorToIndex(b.getActiveColor());
+    const MoveKey counter = keyOf((previousMove != nullptr)
+        ? runtime.counterMoves[previousMove->from][previousMove->to] : uint16_t{0});
+    const MoveKey hash = keyOf(encodedHashMove);
+    const chess::Move (&killers)[2] = runtime.killerMoves[ply];
+    const MoveOrderingContext ctx{
+        runtime.history[usSide],
+        threats,
+        runtime.captureHistory[usSide],
+        contHist,
+        packFromTo(killers[0].from, killers[0].to),
+        packFromTo(killers[1].from, killers[1].to),
+        counter.ft,
+        counter.promo
+    };
+    const MoveClassifier classify(b);
     bool hashMoveFound = false;
     const int n = picker.moves.size;
 
     for (int i = 0; i < n; ++i) {
         const chess::Move& m = picker.moves[i];
         const uint16_t ft = packFromTo(m.from, m.to);
-        if (ft == hashFt && m.promotionType == hashPromo) [[unlikely]] {
+        if (ft == hash.ft && m.promotionType == hash.promo) [[unlikely]] {
             hashMoveFound = true;
             picker.setScore(i, HASH_MOVE_SCORE);
             picker.seePending[i] = SeePending::Final;
             continue;
         }
-        const MoveTraits t = moveTraits(b, m, enPassant, promotionRank);
+        const MoveTraits t = classify(m);
         // SEE is deferred to the picker, so a move no cutoff reaches never pays
         // for it. Quiet pawn and king moves skip the hanging-quiet demotion: for
         // them it does not repay its SEE.
         const SeePending pending = t.isCapture ? SeePending::Capture
             : (!t.isPromotion && t.fromType != Board::KING && t.fromType != Board::PAWN) ? SeePending::Quiet
             : SeePending::Final;
-        picker.setScore(i, scoreMove<HasContHist>(ctx, m, ft, t));
+        picker.setScore(i, scoreMove(ctx, m, ft, t));
         picker.seePending[i] = pending;
     }
 
     if (outHashMoveIsLegal != nullptr) *outHashMoveIsLegal = hashMoveFound;
 }
 
-void scoreLegalMoves(MovePicker& picker, int ply, const Board& b, const SearchRuntime& runtime,
-                     uint16_t encodedHashMove, const chess::Move* previousMove,
-                     bool* outHashMoveIsLegal, const int16_t* contHistEntry, uint64_t threats,
-                     const int16_t* const* contX) noexcept {
-    picker.board = &b;
-
-    const int usSide = Board::colorToIndex(b.getActiveColor());
-    const int promotionRank = Board::promotionRank(b.getActiveColor() == Board::WHITE);
-    const chess::Square enPassant = b.getEnPassant();
-
-    const uint16_t rawCounter = (previousMove != nullptr)
-        ? runtime.counterMoves[previousMove->from][previousMove->to] : uint16_t{0};
-    const auto [counterFt, counterPromo] = keyOf(rawCounter);
-
-    const chess::Move& k0 = runtime.killerMoves[ply][0];
-    const chess::Move& k1 = runtime.killerMoves[ply][1];
-    MoveOrderingContext ctx{
-        runtime.history[usSide],
-        threats,
-        runtime.captureHistory[usSide],
-        contHistEntry,
-        {},
-        packFromTo(k0.from, k0.to),
-        packFromTo(k1.from, k1.to),
-        counterFt,
-        counterPromo
-    };
-    for (int k = 0; k < CONT_X_N; ++k) ctx.contX[k] = (contX != nullptr) ? contX[k] : nullptr;
-
-    const auto [hashFt, hashPromo] = keyOf(encodedHashMove);
-
-    if (contHistEntry != nullptr) {
-        scoreLegalMovesImpl<true>(picker, b, ctx, hashFt, hashPromo, promotionRank, enPassant, outHashMoveIsLegal);
-    } else {
-        scoreLegalMovesImpl<false>(picker, b, ctx, hashFt, hashPromo, promotionRank, enPassant, outHashMoveIsLegal);
-    }
-}
-
 MovePicker sortTacticalMoves(const MoveList& tacticalMoves, const Board& b,
                              int32_t standPat, int32_t alpha, int ply) noexcept {
     MovePicker picker;
-    const int promotionRank = Board::promotionRank(b.getActiveColor() == Board::WHITE);
-    const chess::Square enPassant = b.getEnPassant();
+    const MoveClassifier classify(b);
     const int32_t seeThreshold = (ply < 10) ? SEE_THRESHOLD_SHALLOW
                                : (ply < 20) ? SEE_THRESHOLD_MID
                                             : SEE_THRESHOLD_DEEP;
@@ -252,7 +223,7 @@ MovePicker sortTacticalMoves(const MoveList& tacticalMoves, const Board& b,
                                          : QS_EVAL_PCT_ENDGAME;
     int n = 0;
     for (const chess::Move& m : tacticalMoves) {
-        const MoveTraits t = moveTraits(b, m, enPassant, promotionRank);
+        const MoveTraits t = classify(m);
         int32_t score = TACTICAL_PROMOTION_SCORE;
         if (t.isCapture) {
             const int32_t captured = PIECE_VALUES[t.victimType] + (t.isPromotion ? promotionGain(m.promotionType) : 0);

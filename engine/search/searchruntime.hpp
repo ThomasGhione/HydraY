@@ -67,9 +67,8 @@ struct SearchRuntime {
     int16_t  history[2][2][2][64][64] {};
     uint16_t counterMoves[64][64] {};
     int16_t  captureHistory[2][64][7][CAPTURE_HISTORY_SLOTS] {};
-    // Continuation history (layout at contHistIndex): 576 KiB per thread.
-    int16_t  contHist[2][CONT_HIST_PIECE_TYPES][64][CONT_HIST_PIECE_TYPES][64] {};
-    int16_t  contHistX[CONT_X_N][2 * CONT_HIST_PIECE_TYPES * 64 * CONT_HIST_ROW_SIZE] {};
+    // Continuation histories (layout at contHistIndex): 576 KiB each per thread.
+    int16_t  contHist[CONT_N][2 * CONT_HIST_PIECE_TYPES * 64 * CONT_HIST_ROW_SIZE] {};
     // contHistRow of the move made at each ply of the line, -1 for a null move.
     int16_t  contRowStack[MAX_PLY + 1] {};
     // Static-eval correction; never decayed between searches, only cleared.
@@ -113,7 +112,7 @@ struct SearchRuntime {
     inline void clearHistory() noexcept {
         for (auto& ply : killerMoves) ply[0] = ply[1] = chess::Move{};
         [](auto&... tables) { (std::memset(&tables, 0, sizeof(tables)), ...); }(
-            history, counterMoves, captureHistory, contHist, contHistX);
+            history, counterMoves, captureHistory, contHist);
         corrHist.clear();
     }
 
@@ -124,7 +123,7 @@ struct SearchRuntime {
             #pragma omp simd
             for (size_t i = 0; i < sizeof(table) / sizeof(int16_t); ++i) cells[i] >>= 1;
         };
-        [&](auto&... tables) { (halve(tables), ...); }(history, contHist, contHistX, captureHistory);
+        [&](auto&... tables) { (halve(tables), ...); }(history, contHist, captureHistory);
     }
 };
 

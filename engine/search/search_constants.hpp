@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <vector>
 
@@ -214,16 +215,15 @@ inline constexpr int32_t REPETITION_CONTEMPT = 80; // ~0.8 pawn
 inline constexpr int MAX_HELPER_THREADS = 63;
 
 // --- Continuation history layout ---
-// contHist[side][pieceType][toSq] of the previous move holds a block indexed by
-// the current move's (pieceType, toSq). Both piece types belong to a piece that
-// moved, never EMPTY, so they are stored as 1..6 minus one; a 0 would index out
-// of bounds (the debug assert in searchPosition guards the one board read).
+// contHist[k] is keyed by the move made CONT_PLIES[k] plies back: its row
+// (contHistRow) holds a block indexed by the current move's (pieceType, toSq).
+// Both piece types belong to a piece that moved, never EMPTY, so they are
+// stored as 1..6 minus one.
 inline constexpr int CONT_HIST_PIECE_TYPES   = 6;
 inline constexpr int CONT_HIST_PIECE_STRIDE  = 64;
 inline constexpr int CONT_HIST_ROW_SIZE      = CONT_HIST_PIECE_TYPES * CONT_HIST_PIECE_STRIDE;
-// Extra continuation histories keyed by our own move CONT_X_PLIES[k] plies back.
-inline constexpr int CONT_X_PLIES[] = {2, 4};
-inline constexpr int CONT_X_N = 2;
+inline constexpr int CONT_PLIES[] = {1, 2, 4};
+inline constexpr int CONT_N = std::size(CONT_PLIES);
 inline constexpr int contHistIndex(int pieceType, int toSq) noexcept {
     return (pieceType - 1) * CONT_HIST_PIECE_STRIDE + toSq;
 }
