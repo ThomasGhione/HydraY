@@ -39,14 +39,13 @@ template<bool IsWhite>
 struct SideView {
     static constexpr uint8_t color = IsWhite ? Board::WHITE : Board::BLACK;
     static constexpr int side = IsWhite ? 0 : 1;
-    uint64_t occ, pawns, knights, bishops, rooks, queens, kings, ownOcc, oppOcc;
+    uint64_t occ, pawns, kings, ownOcc, oppOcc;
     chess::Square enPassant;
     uint64_t enPassantBit;
 
     explicit SideView(const Board& b) noexcept
         : occ(b.getPiecesBitMap()),
-          pawns(b.bb[Board::PAWN][side]), knights(b.bb[Board::KNIGHT][side]), bishops(b.bb[Board::BISHOP][side]),
-          rooks(b.bb[Board::ROOK][side]), queens(b.bb[Board::QUEEN][side]), kings(b.bb[Board::KING][side]),
+          pawns(b.bb[Board::PAWN][side]), kings(b.bb[Board::KING][side]),
           ownOcc(b.sideOcc(side)), oppOcc(occ & ~ownOcc),
           enPassant(b.getEnPassant()),
           enPassantBit(chess::isValidSquare(enPassant) ? 1ULL << enPassant : 0ULL) {}
@@ -122,17 +121,14 @@ inline void appendPieceMoves(chess::Move*& out, uint64_t movers, uint64_t occ, u
 }
 
 template<bool IsWhite>
-inline void appendAllPieceMoves(MoveList& moves, const SideView<IsWhite>& v, uint64_t targets,
+inline void appendAllPieceMoves(const Board& b, MoveList& moves, const SideView<IsWhite>& v, uint64_t targets,
                                 uint64_t pinnedMask, const uint64_t* pinRays) noexcept {
     chess::Move* out = moves.begin() + moves.size;
-    const auto all = [&]<bool HasPins>() {
-        appendPieceMoves<HasPins, Board::KNIGHT>(out, v.knights, v.occ, targets, pinnedMask, pinRays);
-        appendPieceMoves<HasPins, Board::BISHOP>(out, v.bishops, v.occ, targets, pinnedMask, pinRays);
-        appendPieceMoves<HasPins, Board::ROOK>(out, v.rooks, v.occ, targets, pinnedMask, pinRays);
-        appendPieceMoves<HasPins, Board::QUEEN>(out, v.queens, v.occ, targets, pinnedMask, pinRays);
+    const auto all = [&]<bool HasPins, uint8_t... Types>() {
+        (appendPieceMoves<HasPins, Types>(out, b.bb[Types][v.side], v.occ, targets, pinnedMask, pinRays), ...);
     };
-    if (pinnedMask) all.template operator()<true>();
-    else            all.template operator()<false>();
+    if (pinnedMask) all.template operator()<true, Board::KNIGHT, Board::BISHOP, Board::ROOK, Board::QUEEN>();
+    else            all.template operator()<false, Board::KNIGHT, Board::BISHOP, Board::ROOK, Board::QUEEN>();
     moves.size = static_cast<int>(out - moves.begin());
 }
 
@@ -140,8 +136,8 @@ inline void appendAllPieceMoves(MoveList& moves, const SideView<IsWhite>& v, uin
 template<bool IsWhite>
 uint64_t computePinRays(const Board& b, int kingSq, uint64_t ownNonKing, uint64_t occ, uint64_t pinRays[64]) noexcept {
     constexpr int them = IsWhite ? 1 : 0;
-    const uint64_t rookLikeEnemy = b.bb[Board::ROOK][them] | b.bb[Board::QUEEN][them];
-    const uint64_t bishopLikeEnemy = b.bb[Board::BISHOP][them] | b.bb[Board::QUEEN][them];
+    const uint64_t rookLikeEnemy = b.typesBB<Board::ROOK, Board::QUEEN>(them);
+    const uint64_t bishopLikeEnemy = b.typesBB<Board::BISHOP, Board::QUEEN>(them);
     // No enemy slider on a line through the king, even on an empty board: no pins.
     if (!(pieces::Rook::EMPTY_ATTACKS[kingSq] & rookLikeEnemy) &&
         !(pieces::Bishop::EMPTY_ATTACKS[kingSq] & bishopLikeEnemy)) {
@@ -204,7 +200,7 @@ void generateMovesFor(const Board& b, uint64_t checkers, MoveList& moves) noexce
     const uint64_t ownNonKing = v.ownOcc ^ v.kings;
     const uint64_t pinnedMask = ownNonKing ? computePinRays<IsWhite>(b, kingFrom, ownNonKing, v.occ, pinRays) : 0ULL;
     appendPawnMoves<IsWhite, Tactical>(b, moves, v, evasionMask, pinnedMask, pinRays);
-    appendAllPieceMoves<IsWhite>(moves, v, (Tactical ? v.oppOcc : ~v.ownOcc) & evasionMask, pinnedMask, pinRays);
+    appendAllPieceMoves<IsWhite>(b, moves, v, (Tactical ? v.oppOcc : ~v.ownOcc) & evasionMask, pinnedMask, pinRays);
 
     if constexpr (Tactical) {
         // A king cannot be pinned, but it may not capture a defended piece.

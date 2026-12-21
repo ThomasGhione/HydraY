@@ -237,8 +237,8 @@ public:
         uint64_t a = side == 0 ? (((pawns >> 9) & ~FILE_H) | ((pawns >> 7) & ~FILE_A))
                                : (((pawns << 7) & ~FILE_H) | ((pawns << 9) & ~FILE_A));
         for (const int sq : pieces::bits(bb[KNIGHT][side])) a |= pieces::KNIGHT_ATTACKS[sq];
-        for (const int sq : pieces::bits(bb[BISHOP][side] | bb[QUEEN][side])) a |= pieces::Bishop::attacks(sq, occ);
-        for (const int sq : pieces::bits(bb[ROOK][side] | bb[QUEEN][side])) a |= pieces::Rook::attacks(sq, occ);
+        for (const int sq : pieces::bits(typesBB<BISHOP, QUEEN>(side))) a |= pieces::Bishop::attacks(sq, occ);
+        for (const int sq : pieces::bits(typesBB<ROOK, QUEEN>(side))) a |= pieces::Rook::attacks(sq, occ);
         if (bb[KING][side]) a |= pieces::KING_ATTACKS[std::countr_zero(bb[KING][side])];
         return a;
     }
@@ -251,9 +251,10 @@ public:
     // --- Public bitboards (direct access for eval/search hot paths) ---
     // bb[type][side]: type PAWN..KING (EMPTY unused), side 0 = white.
     std::array<std::array<uint64_t, 2>, 7> bb{};
-    uint64_t sideOcc(int side) const noexcept {
-        return bb[PAWN][side] | bb[KNIGHT][side] | bb[BISHOP][side] | bb[ROOK][side] | bb[QUEEN][side] | bb[KING][side];
-    }
+    // The pieces of these types, of one side or of both.
+    template<piece_id... Types> uint64_t typesBB(int side) const noexcept { return (bb[Types][side] | ...); }
+    template<piece_id... Types> uint64_t typesBB() const noexcept { return ((bb[Types][0] | bb[Types][1]) | ...); }
+    uint64_t sideOcc(int side) const noexcept { return typesBB<PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING>(side); }
 
 private:
     NNUE::Accumulator& frame(int i) const noexcept { return accFrames[static_cast<size_t>(i & (NNUE::ACC_FRAMES - 1))]; }

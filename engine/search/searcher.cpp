@@ -658,8 +658,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     // Null move when the eval is within ~100cp of beta. One non-pawn piece is
     // enough of a zugzwang guard; pawn-only endings skip it.
     if (allowNullMove && interiorNonPv && depth >= 4 && staticEval + 100 >= beta
-        && (b.bb[Board::KNIGHT][side] | b.bb[Board::BISHOP][side]
-            | b.bb[Board::ROOK][side] | b.bb[Board::QUEEN][side]) != 0ULL) {
+        && b.typesBB<Board::KNIGHT, Board::BISHOP, Board::ROOK, Board::QUEEN>(side) != 0ULL) {
         // The further the eval sits above beta, the deeper the reduction.
         if constexpr (kSearchStats) ++gSearchStats.nmpTries;
         const int reduction = NMP_BASE_R + depth / 3 + std::clamp<int32_t>((staticEval - beta) / NMP_EVAL_DIV, 0, NMP_EVAL_MAX);

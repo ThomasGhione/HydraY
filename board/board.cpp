@@ -134,9 +134,8 @@ int Board::countRepetitions() const noexcept {
 }
 
 bool Board::hasInsufficientMaterialDraw() const noexcept {
-    if (bb[PAWN][0] | bb[PAWN][1] | bb[ROOK][0] | bb[ROOK][1] | bb[QUEEN][0] | bb[QUEEN][1]) return false;
-    const uint64_t wMinors = bb[KNIGHT][0] | bb[BISHOP][0];
-    const uint64_t bMinors = bb[KNIGHT][1] | bb[BISHOP][1];
+    if (typesBB<PAWN, ROOK, QUEEN>()) return false;
+    const uint64_t wMinors = typesBB<KNIGHT, BISHOP>(0), bMinors = typesBB<KNIGHT, BISHOP>(1);
     return (std::popcount(wMinors) <= 1 && bMinors == 0ULL)
         || (std::popcount(bMinors) <= 1 && wMinors == 0ULL);
 }
