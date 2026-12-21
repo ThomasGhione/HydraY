@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -140,29 +141,19 @@ struct alignas(64) Accumulator {
         else               return _mm256_sub_epi16(acc, d);
     }
 
-    // x0..x7 (a tile of 128 i16) +/-= the same tile of every row.
+    // x... (the registers of a tile, 16 i16 each) +/-= the same tile of every row.
     template<bool Add>
     __attribute__((always_inline))
-    static inline void applyWeightList(const int16_t* const* __restrict rows, int n, int b,
-                                       __m256i& x0, __m256i& x1, __m256i& x2, __m256i& x3,
-                                       __m256i& x4, __m256i& x5, __m256i& x6, __m256i& x7) noexcept {
+    static inline void applyWeightList(const int16_t* const* __restrict rows, int n, int b, auto&... x) noexcept {
+        const auto each = [&](auto weights) __attribute__((always_inline)) {
+            int at = b;
+            ((x = accum<Add>(x, weights(at)), at += 16), ...);
+        };
         int k = 0;
-        for (; k + 1 < n; k += 2) {
-            const int16_t* p0 = rows[k]     + b;
-            const int16_t* p1 = rows[k + 1] + b;
-            auto step2 = [&](__m256i& x, int off) noexcept {
-                // Two rows summed first: half the dependency chain on x.
-                x = accum<Add>(x, _mm256_add_epi16(load(p0 + off), load(p1 + off)));
-            };
-            step2(x0,   0); step2(x1,  16); step2(x2,  32); step2(x3,  48);
-            step2(x4,  64); step2(x5,  80); step2(x6,  96); step2(x7, 112);
-        }
-        if (k < n) {
-            const int16_t* p = rows[k] + b;
-            auto step1 = [&](__m256i& x, int off) noexcept { x = accum<Add>(x, load(p + off)); };
-            step1(x0,   0); step1(x1,  16); step1(x2,  32); step1(x3,  48);
-            step1(x4,  64); step1(x5,  80); step1(x6,  96); step1(x7, 112);
-        }
+        // Two rows summed first: half the dependency chain on x.
+        for (; k + 1 < n; k += 2)
+            each([p0 = rows[k], p1 = rows[k + 1]](int at) noexcept { return _mm256_add_epi16(load(p0 + at), load(p1 + at)); });
+        if (k < n) each([p = rows[k]](int at) noexcept { return load(p + at); });
     }
 
     // Threat rows in the layout loadFromMemory gives them: a lane of block j
@@ -283,18 +274,13 @@ struct alignas(64) Accumulator {
                     for (int k = 0; k < na; ++k) prefetchLines<4>(add[k] + b + TILE);
                 }
             }
-            const auto* s = reinterpret_cast<const __m256i*>(row + b);
-            __m256i x0 = _mm256_loadu_si256(s + 0), x1 = _mm256_loadu_si256(s + 1);
-            __m256i x2 = _mm256_loadu_si256(s + 2), x3 = _mm256_loadu_si256(s + 3);
-            __m256i x4 = _mm256_loadu_si256(s + 4), x5 = _mm256_loadu_si256(s + 5);
-            __m256i x6 = _mm256_loadu_si256(s + 6), x7 = _mm256_loadu_si256(s + 7);
-            applyWeightList<false>(sub, ns, b, x0, x1, x2, x3, x4, x5, x6, x7);
-            applyWeightList<true>(add, na, b, x0, x1, x2, x3, x4, x5, x6, x7);
-            auto* d = reinterpret_cast<__m256i*>(row + b);
-            _mm256_storeu_si256(d + 0, x0); _mm256_storeu_si256(d + 1, x1);
-            _mm256_storeu_si256(d + 2, x2); _mm256_storeu_si256(d + 3, x3);
-            _mm256_storeu_si256(d + 4, x4); _mm256_storeu_si256(d + 5, x5);
-            _mm256_storeu_si256(d + 6, x6); _mm256_storeu_si256(d + 7, x7);
+            [&]<int... I>(std::integer_sequence<int, I...>) __attribute__((always_inline)) {
+                [&](auto... x) __attribute__((always_inline)) {
+                    applyWeightList<false>(sub, ns, b, x...);
+                    applyWeightList<true>(add, na, b, x...);
+                    (_mm256_storeu_si256(reinterpret_cast<__m256i*>(row + b + 16 * I), x), ...);
+                }(load(row + b + 16 * I)...);
+            }(std::make_integer_sequence<int, TILE / 16>{});
         }
 #else
         applyTiles(row, row, sub, ns, add, na, nullptr, 0, nullptr, 0);
