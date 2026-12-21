@@ -115,18 +115,18 @@ namespace uci {
     }
 
     void UCI::uci() noexcept {
-        std::string out =
+        std::string out = std::format(
             "id name HydraY 5.0.2\n"
             "id author Thomas Ghione, Andrea Vaccari, Daniele Ferretti, Simone Tomasella, Alex Bonello\n"
             "option name SyzygyPath type string default <empty>\n"
             "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
             "option name EvalFile type string default <empty>\n"
-            "option name Threads type spin default 1 min 1 max " + std::to_string(maxThreads()) + "\n"
-            "option name Hash type spin default " + std::to_string(TT::DEFAULT_HASH_MB)
-            + " min " + std::to_string(TT::MIN_HASH_MB) + " max " + std::to_string(TT::MAX_HASH_MB) + "\n"
-            "option name Move Overhead type spin default " + std::to_string(engine::time::TimeManager::DEFAULT_MOVE_OVERHEAD_MS)
-            + " min 0 max " + std::to_string(engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS) + "\n"
-            "option name Ponder type check default false\n";
+            "option name Threads type spin default 1 min 1 max {}\n"
+            "option name Hash type spin default {} min {} max {}\n"
+            "option name Move Overhead type spin default {} min 0 max {}\n"
+            "option name Ponder type check default false\n",
+            maxThreads(), TT::DEFAULT_HASH_MB, TT::MIN_HASH_MB, TT::MAX_HASH_MB,
+            engine::time::TimeManager::DEFAULT_MOVE_OVERHEAD_MS, engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS);
         for (const auto& option : engine::spinOptions()) {
             out += std::format("option name {} type spin default {} min {} max {}\n",
                                optionDisplayName(option.name), *option.value, option.min, option.max);
@@ -236,17 +236,18 @@ namespace uci {
         stopSearch(false);
         engine::time::Limits limits;
         std::string token;
+        // A flag is set by its name, a number is read after it.
+        const auto read = [&]<typename T>(std::string_view name, T& field) {
+            if (token != name) return false;
+            if constexpr (std::is_same_v<T, bool>) field = true;
+            else is >> field;
+            return true;
+        };
         while (is >> token) {
-            if (token == "ponder") limits.ponder = true;
-            else if (token == "infinite") limits.infinite = true;
-            else if (token == "depth") is >> limits.maxDepth;
-            else if (token == "nodes") is >> limits.maxNodes;
-            else if (token == "movestogo") is >> limits.movestogo;
-            else if (token == "wtime") limits.hasClock = static_cast<bool>(is >> limits.wtime);
-            else if (token == "btime") limits.hasClock = static_cast<bool>(is >> limits.btime);
-            else if (token == "winc") is >> limits.winc;
-            else if (token == "binc") is >> limits.binc;
-            else if (token == "movetime") is >> limits.movetime;
+            if (read("wtime", limits.wtime) || read("btime", limits.btime)) limits.hasClock = !is.fail();
+            else (void)(read("ponder", limits.ponder) || read("infinite", limits.infinite) || read("depth", limits.maxDepth)
+                        || read("nodes", limits.maxNodes) || read("movestogo", limits.movestogo) || read("winc", limits.winc)
+                        || read("binc", limits.binc) || read("movetime", limits.movetime));
         }
 
         // The bestmove of these two waits for ponderhit or stop, however soon the
