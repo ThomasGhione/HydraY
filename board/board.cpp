@@ -18,6 +18,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <algorithm>
+#include <span>
 #include <type_traits>
 
 #include "board.hpp"
@@ -264,21 +265,12 @@ void applyFramePair1(NNUE::Accumulator& dst, const NNUE::Accumulator& src, const
     for (int s = 0; s < 2; ++s)
         for (int k = 0; k < pieces[0].side[s].size(); ++k) each([&](auto p) { Acc::prefetchLines<1>(pieces[p].side[s].at[k]); });
 
-    // Hoist l0t base so stores of const int8_t* do not force clang to reload activeNetwork->l0t.
-    const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
-    const int toView[2] = {56 ^ basis[0].flip, basis[1].flip};
+    const NNUE::ThreatView view[2] = {{0, basis[0].flip}, {1, basis[1].flip}};
     const int nth = moved.nthreat;
     for (int k = 0; k < nth; ++k) {
         const NNUE::ThreatDelta d = moved.threatDelta[k];
-        const uint32_t bases = NNUE::BOTH_PAIR_BASE[d.attacker & 0xf][d.victim & 0xf];
-        const bool isAdd = Invert ? !d.add() : d.add();
-        each([&](auto p) __attribute__((always_inline)) {
-            uint32_t feat;
-            if (!NNUE::threats::tryIndexBase((bases >> 16 * p & 0xffffu) + (d.from ^ toView[p]), d.to() ^ toView[p], feat)) return;
-            const int8_t* row = l0tBase + static_cast<size_t>(feat) * NNUE::HIDDEN;
-            threats[p].push(isAdd, row);
-            Acc::prefetchThreatRow(row, prefetch);
-        });
+        const uint32_t pairs = NNUE::BOTH_PAIR_BASE[d.attacker & 0xf][d.victim & 0xf];
+        each([&](auto p) __attribute__((always_inline)) { view[p].push(threats[p], d.add() != Invert, pairs, d.from, d.to(), true, prefetch); });
     }
     each([&](auto p) { applyMixed(dst.v[p], src.v[p], pieces[p], threats[p], prefetch); });
 }
@@ -295,23 +287,15 @@ const NNUE::AccDelta* kingDelta(const NNUE::Accumulator& f) noexcept {
 void Board::computeThreats(int16_t* row, const int16_t* src, int p, int flip) const noexcept {
     const int8_t* room[2][NNUE::MAX_ACTIVE_THREATS];
     NNUE::ThreatRows rows(room);
-    const NNUE::ThreatPerspective tp(p, flip);
-    const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
+    const NNUE::ThreatView view(p, flip);
     // Every piece of `side` and Type, against the victims its type can have.
     const auto emit = [&]<uint8_t Type>(int side) {
         const uint64_t victims = occupancy & ~unpaired<Type, true>(side);
+        const auto& pairs = NNUE::BOTH_PAIR_BASE[(side == 0 ? WHITE : BLACK) | Type];
         for (const uint8_t from : pieces::bits(bb[Type][side])) {
-            const int fromView = from ^ tp.toView;
             const uint64_t targets = victims & (Type == PAWN ? pieces::PAWN_ATTACKS[side][from]
                                                              : pieces::generateMovesByType<Type>(from, occupancy));
-            uint32_t feature = 0;
-            for (const uint8_t to : pieces::bits(targets)) {
-                if (tp.tryFeature((side ^ p) * 6 + Type - 1, fromView, get(to), to, feature)) {
-                    const int8_t* row = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
-                    if (weightPrefetch) NNUE::Accumulator::prefetchLines<2>(row);
-                    rows.push(true, row);
-                }
-            }
+            for (const uint8_t to : pieces::bits(targets)) view.push(rows, true, pairs[get(to) & 0xf], from, to, weightPrefetch, weightPrefetch);
         }
     };
     [&]<uint8_t... Types>(std::integer_sequence<uint8_t, Types...>) {
@@ -435,19 +419,11 @@ void Board::ensureNnueAccumulatorCleanSlow() const noexcept {
             }
             const int8_t* threatRoom[2][NNUE::ACC_MAX_WALK * NNUE::ACC_MAX_THREATS + 8];
             NNUE::ThreatRows threats(threatRoom);
-            const int8_t* const l0tBase = NNUE::activeNetwork->l0t.get();
-            const NNUE::ThreatPerspective tp(p, basis[p].flip);
+            const NNUE::ThreatView view(p, basis[p].flip);
             for (int i = start + 1; i <= target; ++i) {
                 const NNUE::Accumulator& f = frame(i);
-                for (int k = 0; k < f.nthreat; ++k) {
-                    const NNUE::ThreatDelta& d = f.threatDelta[k];
-                    uint32_t feature = 0;
-                    if (tp.tryFeature(d.attacker, d.from, d.victim, d.to(), feature)) {
-                        const int8_t* r = l0tBase + static_cast<size_t>(feature) * NNUE::HIDDEN;
-                        threats.push(d.add(), r);
-                        NNUE::Accumulator::prefetchThreatRow(r, weightPrefetch);
-                    }
-                }
+                for (const NNUE::ThreatDelta& d : std::span(f.threatDelta, f.nthreat))
+                    view.push(threats, d.add(), NNUE::BOTH_PAIR_BASE[d.attacker & 0xf][d.victim & 0xf], d.from, d.to(), true, weightPrefetch);
             }
             cancelThreats(threats);
             applyMixed(dst.v[p], src.v[p], pieces, threats, weightPrefetch);

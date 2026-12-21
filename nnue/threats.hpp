@@ -125,51 +125,22 @@ constexpr bool tryIndexBase(uint32_t entryIdx, int to, uint32_t& out) noexcept {
     return true;
 }
 
-constexpr bool tryIndex(int a, int from, int v, int to, uint32_t& out) noexcept {
-    return tryIndexBase(TABLE.pairBase[a][v] + from, to, out);
-}
-
 } // namespace threats
 
-// [perspective][Board piece] -> relative piece 0-11.
-inline constexpr auto REL_PIECE = pieces::table<2, 16>([](int p, int pc) {
-    const bool isPiece = (pc & 0x7) >= 1 && (pc & 0x7) <= 6;
-    return static_cast<uint8_t>(isPiece ? (((pc & 0x8) == 0) != (p == 1)) * 6 + (pc & 0x7) - 1 : 0);
-});
-
-// Both perspectives' pair bases by Board attacker and victim, perspective 1 in
-// the high half.
+// Both perspectives' pair bases by Board attacker and victim (bit 3 = colour,
+// bits 0-2 = 1-6), perspective 1 in the high half.
 inline constexpr auto BOTH_PAIR_BASE = pieces::table<16, 16>([](int a, int v) {
-    const bool isPair = (a & 0x7) >= 1 && (a & 0x7) <= 6 && (v & 0x7) >= 1 && (v & 0x7) <= 6;
+    const auto isPiece = [](int pc) { return (pc & 7) >= 1 && (pc & 7) <= 6; };
     const auto base = [&](int p) -> uint32_t {
-        return isPair ? threats::TABLE.pairBase[REL_PIECE[p][a]][REL_PIECE[p][v]] : threats::INVALID_PAIR_BASE;
+        const auto relative = [p](int pc) { return (((pc & 8) == 0) != (p == 1)) * 6 + (pc & 7) - 1; };
+        return isPiece(a) && isPiece(v) ? threats::TABLE.pairBase[relative(a)][relative(v)] : threats::INVALID_PAIR_BASE;
     };
     return base(0) | (base(1) << 16);
 });
 
-// Whether attacker and victim pieces (Board encoding: bit 3 = colour, bits
-// 0-2 = 1-6) can form a feature: then they have a pair base, in either view.
+// Whether the two pieces can form a feature: then they have a pair base, in either view.
 [[nodiscard]] constexpr bool threatPairIsFeature(uint8_t attacker, uint8_t victim) noexcept {
     return (BOTH_PAIR_BASE[attacker & 0xF][victim & 0xF] & 0xFFFF) != threats::INVALID_PAIR_BASE;
 }
-
-// Perspective p (0 = white) whose king puts the file mirror `flip`, on Board
-// pieces and squares (a8 = 0).
-struct ThreatPerspective {
-    int p;
-    int toView;
-    explicit constexpr ThreatPerspective(int perspective, int flip) noexcept
-        : p(perspective), toView((perspective == 0 ? 56 : 0) ^ flip) {}
-
-    [[nodiscard]] constexpr int relPiece(uint8_t piece) const noexcept {
-        return REL_PIECE[p][piece & 0xf];
-    }
-    [[nodiscard]] constexpr bool tryFeature(int relA, int fromView, uint8_t victim, uint8_t to, uint32_t& out) const noexcept {
-        return threats::tryIndex(relA, fromView, relPiece(victim), to ^ toView, out);
-    }
-    [[nodiscard]] constexpr bool tryFeature(uint8_t attacker, uint8_t from, uint8_t victim, uint8_t to, uint32_t& out) const noexcept {
-        return threats::tryIndex(relPiece(attacker), from ^ toView, relPiece(victim), to ^ toView, out);
-    }
-};
 
 } // namespace NNUE

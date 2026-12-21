@@ -140,12 +140,6 @@ struct alignas(64) Accumulator {
         for (int l = 0; l < N; ++l) _mm_prefetch(reinterpret_cast<const char*>(p) + 64 * l, _MM_HINT_T0);
 #endif
     }
-    // A threat row's first line, and with `second` its next one.
-    __attribute__((always_inline))
-    static inline void prefetchThreatRow(const int8_t* row, bool second) noexcept {
-        prefetchLines<1>(row);
-        if (second) prefetchLines<1>(row + 64);
-    }
 
     // A tile of a row is what stays in eight registers while every weight row
     // is added in.
@@ -265,6 +259,29 @@ struct alignas(64) Accumulator {
             applyWeightList<true>(tadd.at, tadd.size(), b, x...);
         });
 #endif
+    }
+};
+
+// Perspective p, whose king puts the file mirror `flip`, as the threats see
+// it. Apart from the rows it fills, whose address goes to the kernels: its
+// own fields then stay in registers.
+struct ThreatView {
+    const int8_t* l0t = activeNetwork->l0t.get();
+    int pairShift, toView;
+
+    ThreatView(int p, int flip) noexcept : pairShift(16 * p), toView((p == 0 ? 56 : 0) ^ flip) {}
+
+    // Adds a threat to one side of rows, if it is a feature. pairs:
+    // BOTH_PAIR_BASE of its pieces. Prefetches the first line of its weight
+    // row and the second one, each when asked.
+    __attribute__((always_inline))
+    void push(ThreatRows& rows, bool isAdd, uint32_t pairs, uint8_t from, uint8_t to, bool first, bool second) const noexcept {
+        uint32_t feature;
+        if (!threats::tryIndexBase((pairs >> pairShift & 0xffffu) + (from ^ toView), to ^ toView, feature)) return;
+        const int8_t* const row = l0t + static_cast<size_t>(feature) * HIDDEN;
+        rows.push(isAdd, row);
+        if (first) Accumulator::prefetchLines<1>(row);
+        if (second) Accumulator::prefetchLines<1>(row + 64);
     }
 };
 
