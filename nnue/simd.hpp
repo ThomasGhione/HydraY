@@ -48,12 +48,20 @@ using Bits [[gnu::vector_size(BYTES)]] = long long;  // __m128i or __m256i, what
 template<typename V>
 __attribute__((always_inline)) constexpr V as(auto v) noexcept { return reinterpret_cast<V>(v); }
 
+// The same instruction at both widths, only the native one instantiated.
+constexpr auto native(auto sse, auto avx) noexcept {
+    if constexpr (BYTES == 32) return avx;
+    else                       return sse;
+}
+
 // LANES values of 16 bits from p, i8 ones widened. No alignment needed.
 template<typename T>
 __attribute__((always_inline)) inline U16 load(const T* p) noexcept {
-#if defined(__SSE4_1__) && !defined(__AVX2__)
-    // GCC 13 widens eight bytes in two halves through the generic conversion.
-    if constexpr (sizeof(T) == 1) return as<U16>(_mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
+#if defined(__SSE4_1__)
+    // GCC 13 widens bytes in two halves through the generic conversion.
+    if constexpr (sizeof(T) == 1)
+        return as<U16>(native([](auto* at) { return _mm_cvtepi8_epi16(_mm_loadl_epi64(at)); },
+                              [](auto* at) { return _mm256_cvtepi8_epi16(_mm_loadu_si128(at)); })(reinterpret_cast<const __m128i*>(p)));
 #endif
     using Raw [[gnu::vector_size(LANES * sizeof(T)), gnu::aligned(1), gnu::may_alias]] = T;
     return __builtin_convertvector(*reinterpret_cast<const Raw*>(p), U16);
@@ -77,11 +85,6 @@ __attribute__((always_inline)) inline uint32_t maxOf(const uint32_t* p, int n) n
 }
 
 #if defined(__SSE4_1__)
-// The same instruction at both widths, only the native one instantiated.
-constexpr auto native(auto sse, auto avx) noexcept {
-    if constexpr (BYTES == 32) return avx;
-    else                       return sse;
-}
 inline constexpr auto packus     = native(_mm_packus_epi16, _mm256_packus_epi16);
 inline constexpr auto unpacklo   = native(_mm_unpacklo_epi8, _mm256_unpacklo_epi8);
 inline constexpr auto unpackhi   = native(_mm_unpackhi_epi8, _mm256_unpackhi_epi8);
