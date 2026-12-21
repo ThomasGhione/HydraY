@@ -76,27 +76,25 @@ struct PieceEntry {
 // The pieces in the side to move's view, and the king basis of the two
 // perspectives: the side to move's and the opponent's.
 struct NormPos {
-    int        flip[2] = {}, base[2] = {};
+    Basis      basis[2] = {};
     int        outBucket = 0;
     int        count = 0;
     PieceEntry pieces[64]{};
 
     // Call last: the kings, each in its own view, and the piece count's bucket.
     void finish(int ownUs, int ownThem) noexcept {
-        for (int p = 0; p < 2; ++p) {
-            flip[p] = kingFlip(p ? ownThem : ownUs);
-            base[p] = kingFeatureBase(p ? ownThem : ownUs);
-        }
+        basis[0] = kingBasis(ownUs);
+        basis[1] = kingBasis(ownThem);
         outBucket = (count - 2) / BUCKET_DIVISOR;
     }
     // Piece i as perspective p sees it: its index (0-11, own pieces first) and square.
     struct View { uint8_t piece, sq; };
     View view(int p, int i) const noexcept {
         const PieceEntry& e = pieces[i];
-        return {static_cast<uint8_t>((e.isOpp != (p == 1) ? 6 : 0) + e.type), static_cast<uint8_t>(e.sq ^ (p ? 56 : 0) ^ flip[p])};
+        return {static_cast<uint8_t>((e.isOpp != (p == 1) ? 6 : 0) + e.type), static_cast<uint8_t>(e.sq ^ (p ? 56 : 0) ^ basis[p].flip)};
     }
     // The l0 row of piece i in perspective p.
-    int feature(int p, int i) const noexcept { return base[p] + view(p, i).piece * 64 + view(p, i).sq; }
+    int feature(int p, int i) const noexcept { return basis[p].base + view(p, i).piece * 64 + view(p, i).sq; }
 };
 
 // False on a malformed FEN (a missing king).

@@ -43,7 +43,7 @@ bool accumulatorMatchesScratch(const chess::Board& b, const char* context, int g
     const Accumulator& inc = b.accumulator();
     const Accumulator& ref = scratch.accumulator();
     const bool same = std::memcmp(inc.v, ref.v, sizeof(inc.v)) == 0
-                   && std::ranges::equal(inc.base, ref.base) && std::ranges::equal(inc.flip, ref.flip)
+                   && std::ranges::equal(inc.basis, ref.basis)
                    && !inc.dirty[0] && !inc.dirty[1];
     if (!same) std::cout << std::format("MISMATCH ({}) game {} ply {}\n  fen: {}\n", context, game, ply, b.boardToFen());
     return same;

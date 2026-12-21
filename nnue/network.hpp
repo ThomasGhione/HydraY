@@ -66,13 +66,15 @@ inline constexpr auto KING_BUCKET_MAP = pieces::table<64>([](int sq) {
     return BUCKET_LAYOUT[(sq / 8) * 4 + (sq % 8 < 4 ? sq % 8 : 7 - sq % 8)];
 });
 
-// Feature base (= 768 * bucket) and file-flip mask for a perspective whose
-// own king, seen from that perspective, sits on `lerfKsq`.
-[[nodiscard]] inline constexpr int kingFeatureBase(int lerfKsq) noexcept {
-    return INPUTS * KING_BUCKET_MAP[lerfKsq];
-}
-[[nodiscard]] inline constexpr int kingFlip(int lerfKsq) noexcept {
-    return (lerfKsq & 0x7) > 3 ? 7 : 0;
+// What the features of a perspective depend on besides the pieces: the feature
+// base of its king's bucket (768 * bucket) and the file flip (0 or 7).
+struct Basis {
+    int32_t base, flip;
+    constexpr bool operator==(const Basis&) const noexcept = default;
+};
+// The basis of a perspective whose own king, seen from it, sits on `lerfKsq`.
+[[nodiscard]] inline constexpr Basis kingBasis(int lerfKsq) noexcept {
+    return {INPUTS * KING_BUCKET_MAP[lerfKsq], (lerfKsq & 0x7) > 3 ? 7 : 0};
 }
 
 namespace Deep { struct NetworkDeep; }

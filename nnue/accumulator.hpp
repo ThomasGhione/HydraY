@@ -23,7 +23,7 @@
 // each the sum of the piece and the threat features in one i16 row.
 //
 // Every feature of perspective p depends on the bucket and flip of p's own
-// king, its basis (base = 768 * bucket, flip); a threat feature on the flip
+// king, its Basis (network.hpp); a threat feature on the flip
 // alone. Board keeps one accumulator per
 // position along the current line, a frame: doMove pushes a frame holding the
 // move's feature changes, undoMove pops it, and the values are computed only
@@ -93,8 +93,7 @@ inline constexpr int ACC_MAX_WALK = 8;
 
 struct alignas(64) Accumulator {
     int16_t v[2][HIDDEN];
-    int32_t base[2];   // 768 * king bucket, per perspective
-    uint8_t flip[2];   // 0 or 7 (file mirror), per perspective
+    Basis   basis[2];  // of each perspective's king
     bool    dirty[2];  // true = v[p] not computed for this position yet
     // The move from the previous frame, in the same cache line as the flags.
     uint8_t     ndelta;
@@ -104,7 +103,7 @@ struct alignas(64) Accumulator {
 
     // Weight row for one piece feature under an explicit basis: the live
     // perspectives use their own, the Finny cache rows hold a different one.
-    [[nodiscard]] static inline const int16_t* rowFor(int rowBase, int rowFlip, int p,
+    [[nodiscard]] static inline const int16_t* rowFor(Basis basis, int p,
                                                       uint8_t piece, uint8_t index) noexcept {
         const int type = (piece & 0x7) - 1;      // P..K -> 0..5
         const bool black = (piece & 0x8) == 0;   // Board::WHITE = 0x8
@@ -112,7 +111,7 @@ struct alignas(64) Accumulator {
         const int sqView = (p == 1) ? (lerf ^ 56) : lerf;
         const bool isOpp = (p == 1) ? !black : black;
         const int feat768 = (isOpp ? 384 : 0) + type * 64 + sqView;
-        return activeNetwork->l0w[rowBase + (feat768 ^ rowFlip)];
+        return activeNetwork->l0w[basis.base + (feat768 ^ basis.flip)];
     }
 
     // Starts loading N lines from p: on an efficiency core the rows, spread
