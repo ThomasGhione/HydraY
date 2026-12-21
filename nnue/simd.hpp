@@ -40,6 +40,7 @@ inline constexpr int LANES = BYTES / 2;
 
 using U16 [[gnu::vector_size(BYTES)]] = uint16_t;   // unsigned: sums are modular
 using I32 [[gnu::vector_size(BYTES)]] = int32_t;
+using U32 [[gnu::vector_size(BYTES)]] = uint32_t;
 using F32 [[gnu::vector_size(BYTES)]] = float;
 using Bits [[gnu::vector_size(BYTES)]] = long long;  // __m128i or __m256i, what the instructions take
 
@@ -61,6 +62,19 @@ __attribute__((always_inline)) inline U16 load(const T* p) noexcept {
 template<typename V>
 __attribute__((always_inline)) inline V loadBits(const void* p) noexcept { V v; __builtin_memcpy(&v, p, sizeof(v)); return v; }
 __attribute__((always_inline)) inline void store(void* p, auto v) noexcept { __builtin_memcpy(p, &v, sizeof(v)); }
+
+// The largest of n values, at least a register of them: the first load is the
+// last ones, so there is no scalar tail.
+__attribute__((always_inline)) inline uint32_t maxOf(const uint32_t* p, int n) noexcept {
+    const auto larger = [](auto a, auto b) __attribute__((always_inline)) { return a > b ? a : b; };
+    const uint32_t* const last = p + n - BYTES / 4;
+    U32 top = loadBits<U32>(last);
+    for (; p < last; p += BYTES / 4) top = larger(top, loadBits<U32>(p));
+    // Folded in half until one value is left; the first fold does nothing to 16 bytes.
+    const auto four = larger(__builtin_shufflevector(top, top, 0, 1, 2, 3), __builtin_shufflevector(top, top, 4, 5, 6, 7));
+    const auto two = larger(four, __builtin_shufflevector(four, four, 2, 3, 0, 1));
+    return larger(two, __builtin_shufflevector(two, two, 1, 0, 3, 2))[0];
+}
 
 #if defined(__SSE4_1__)
 // The same instruction at both widths, only the native one instantiated.

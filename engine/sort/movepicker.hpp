@@ -19,13 +19,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
 
 #include "../../board/board.hpp"
+#include "../../nnue/simd.hpp"
 #include "../movelist.hpp"
 #include "../search/search_constants.hpp"
 
@@ -97,33 +96,11 @@ struct MovePicker {
     template<bool CheckSee = true>
     inline chess::Move nextMove() noexcept {
         while (currentIndex < moves.size) {
-            uint32_t best;
-#if defined(__AVX2__)
-            if (moves.size - currentIndex >= 8) {
-                // The first load is the last 8 keys: no scalar tail, no padding.
-                const uint32_t* p = keys + currentIndex;
-                const uint32_t* const end = keys + moves.size - 8;
-                __m256i vmax = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(end));
-                for (; p < end; p += 8) {
-                    vmax = _mm256_max_epu32(vmax, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)));
-                }
-                __m128i m = _mm_max_epu32(_mm256_castsi256_si128(vmax), _mm256_extracti128_si256(vmax, 1));
-                m = _mm_max_epu32(m, _mm_shuffle_epi32(m, _MM_SHUFFLE(1, 0, 3, 2)));
-                m = _mm_max_epu32(m, _mm_shuffle_epi32(m, _MM_SHUFFLE(2, 3, 0, 1)));
-                best = static_cast<uint32_t>(_mm_cvtsi128_si32(m));
-            } else
-#endif
-            {
-                // With AVX2 at most 7 keys remain: disable auto-vectorisation so clang does
-                // not emit a dead 32-wide vector loop and its invariant setup before the branch.
-                best = keys[currentIndex];
-#if defined(__clang__) && defined(__AVX2__)
-                #pragma clang loop vectorize(disable)
-#endif
-                for (int i = currentIndex + 1; i < moves.size; ++i) {
-                    best = best > keys[i] ? best : keys[i];
-                }
-            }
+            const uint32_t* const live = keys + currentIndex;
+            const int left = moves.size - currentIndex;
+            uint32_t best = *live;
+            if (left >= NNUE::simd::BYTES / 4) best = NNUE::simd::maxOf(live, left);
+            else for (int i = 1; i < left; ++i) best = std::max(best, live[i]);
             const int bestIdx = 255 - static_cast<int>(best & 255u);
 
             // Deferred SEE: finalise the top candidate; only when it actually
