@@ -62,7 +62,13 @@ bool Board::fenToBoard(const std::string& fen) {
         if (const auto i = std::string_view("KQkq").find(c); i != std::string_view::npos)
             state.castle |= uint8_t(1 << i);
 
+    // Kept only behind an enemy pawn that has just advanced two squares.
     state.enPassant = parseSquare(ep);
+    if (isValidSquare(state.enPassant)) {
+        const int sq = state.enPassant, step = activeColor == WHITE ? 8 : -8;
+        if (sq / 8 != (activeColor == WHITE ? 2 : 5) || chessboard[sq] != 0 || chessboard[sq - step] != 0
+            || chessboard[sq + step] != (activeColor == WHITE ? 1 : 9)) state.enPassant = NO_SQUARE;
+    }
     state.halfMoveClock = safeParseInt(half, 0, 255, 0);
     state.fullMoveClock = safeParseInt(full, 1, 255, 1);
 
