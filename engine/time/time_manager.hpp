@@ -39,6 +39,7 @@ struct Limits {
     int64_t  maxDepth  = 0;     // `go depth N` (0 = not set)
     uint64_t maxNodes  = 0;     // `go nodes N` (0 = not set)
     int      movestogo = 0;     // Moves until next time control (0 = sudden death)
+    int      mate      = 0;     // `go mate N`: stop at a mate within N moves (0 = not set)
     bool     infinite  = false; // `go infinite`
     bool     ponder    = false; // `go ponder`
     bool     hasClock  = false; // true once any of wtime/btime is supplied

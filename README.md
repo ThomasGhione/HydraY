@@ -75,7 +75,12 @@ Ponder               check,  default false (the GUI may send `go ponder`)
 EvalFile             string, external .nnue net (default: embedded net)
 SyzygyPath           string, tablebase directory
 SyzygyProbeDepth     spin,   default 1 (minimum depth to probe at internal nodes)
+MultiPV              spin,   default 1 (root lines reported per depth)
+Clear Hash           button
 ```
+
+`go` takes `searchmoves <moves>` and `mate <n>` besides the usual limits. After three
+seconds a search also reports the root move it is on and aspiration bounds.
 
 Outside release builds the tunable search constants of
 `engine/search/search_constants.hpp` are also exposed as `spin` options.

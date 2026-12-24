@@ -142,6 +142,14 @@ public:
         return (bucketMask_ + 1) * ENTRIES_PER_BUCKET * sizeof(Entry) / (1024 * 1024);
     }
 
+    // UCI hashfull: per mille of the first 1000 entries written by the current search.
+    [[nodiscard]] int hashfull() const noexcept {
+        return static_cast<int>(std::count_if(table_.get(), table_.get() + 1000, [&](const Entry& e) {
+            const Data data = std::bit_cast<Data>(atomicWord(e.payload).load(std::memory_order_relaxed));
+            return data.flag != Entry::INVALID && data.age == generation_;
+        }));
+    }
+
     void incrementGeneration() noexcept { ++generation_; }
     void clear() noexcept { std::fill_n(table_.get(), (bucketMask_ + 1) * ENTRIES_PER_BUCKET, Entry{}); }
 

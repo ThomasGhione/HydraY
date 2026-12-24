@@ -59,6 +59,14 @@ namespace {
         return std::min(omp_get_max_threads(), engine::MAX_HELPER_THREADS + 1);
     }
 
+    // Coordinate notation; Move{} when the token is no move.
+    chess::Move parseMove(const std::string& token) {
+        if (token.size() < 4) return {};
+        const chess::Square from = chess::parseSquare(token.substr(0, 2)), to = chess::parseSquare(token.substr(2, 2));
+        if (!chess::isValidSquare(from) || !chess::isValidSquare(to)) return {};
+        return {from, to, token.size() > 4 ? chess::Move::promotionTypeFromChar(token[4]) : uint8_t{0}};
+    }
+
     std::string ponderSuffix(const engine::Engine& engine, const chess::Move& bestMove) noexcept {
         chess::Board board = engine.board;
         if (!playIfLegal(board, bestMove)) return {};
@@ -124,9 +132,11 @@ namespace uci {
             "option name Threads type spin default 1 min 1 max {}\n"
             "option name Hash type spin default {} min {} max {}\n"
             "option name Move Overhead type spin default {} min 0 max {}\n"
+            "option name MultiPV type spin default 1 min 1 max {}\n"
+            "option name Clear Hash type button\n"
             "option name Ponder type check default false\n",
             maxThreads(), TT::DEFAULT_HASH_MB, TT::MIN_HASH_MB, TT::MAX_HASH_MB,
-            engine::time::TimeManager::DEFAULT_MOVE_OVERHEAD_MS, engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS);
+            engine::time::TimeManager::DEFAULT_MOVE_OVERHEAD_MS, engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS, MAX_MOVES);
         for (const auto& option : engine::spinOptions()) {
             out += std::format("option name {} type spin default {} min {} max {}\n",
                                optionDisplayName(option.name), *option.value, option.min, option.max);
@@ -196,6 +206,13 @@ namespace uci {
             if (!isInt || v < 0 || v > engine::time::TimeManager::MAX_MOVE_OVERHEAD_MS) return invalid("Move Overhead");
             engine.timeManager.moveOverheadMs = v;
             emit("info string Move Overhead set to " + std::to_string(v) + "\n");
+        } else if (key == "multipv") {
+            if (!isInt || v < 1 || std::cmp_greater(v, MAX_MOVES)) return invalid("MultiPV");
+            engine.multiPv = v;
+            emit("info string MultiPV set to " + std::to_string(v) + "\n");
+        } else if (key == "clearhash") {
+            engine.tt.clear();
+            emit("info string Hash cleared\n");
         } else if (key != "ponder") { // Ponder only tells us the GUI may send `go ponder`.
             emit("info string unknown option " + name + "\n");
         }
@@ -214,18 +231,17 @@ namespace uci {
             return;
         }
         engine.board = chess::Board(fen);
-        if (!engine.board.hasOneKingEach()) {
+        const uint8_t waiting = chess::Board::oppositeColor(engine.board.getActiveColor());
+        if (!engine.board.hasOneKingEach() || engine.board.inCheck(waiting)) {
             // Not a chess position: refuse it whole. The empty board answers `go` with bestmove 0000.
             engine.board = chess::Board(std::string(chess::Board::EMPTY_FEN));
-            emit("info string invalid position (malformed FEN or not one king per side): " + fen + "\n");
+            emit("info string invalid position (malformed FEN, not one king per side, or the side not to move in check): " + fen + "\n");
         }
-        // Coordinate notation. The list stops at the first move that does not
+        // The list stops at the first move that does not
         // parse or is not legal: the moves after it belong to another position.
         while (is >> token) {
-            const chess::Square from = token.size() >= 4 ? chess::parseSquare(token.substr(0, 2)) : chess::NO_SQUARE;
-            const chess::Square to = token.size() >= 4 ? chess::parseSquare(token.substr(2, 2)) : chess::NO_SQUARE;
-            const uint8_t promo = (token.size() > 4) ? chess::Move::promotionTypeFromChar(token[4]) : 0;
-            if (!chess::isValidSquare(from) || !chess::isValidSquare(to) || !playIfLegal(engine.board, {from, to, promo})) {
+            const chess::Move move = parseMove(token);
+            if (!chess::isValidSquare(move.from) || !playIfLegal(engine.board, move)) {
                 emit("info string illegal move " + token + ": it and the moves after it are ignored\n");
                 break;
             }
@@ -235,6 +251,9 @@ namespace uci {
     void UCI::go(std::istringstream& is) noexcept {
         stopSearch(false);
         engine::time::Limits limits;
+        // `searchmoves`: the legal moves named anywhere in the line, no other token is one.
+        const MoveList legal = engine::MoveGenerator::generateLegalMoves(engine.board);
+        MoveList searchMoves;
         std::string token;
         // A flag is set by its name, a number is read after it.
         const auto read = [&]<typename T>(std::string_view name, T& field) {
@@ -245,9 +264,12 @@ namespace uci {
         };
         while (is >> token) {
             if (read("wtime", limits.wtime) || read("btime", limits.btime)) limits.hasClock = !is.fail();
+            else if (const chess::Move move = parseMove(token); std::ranges::contains(legal, move)) {
+                if (!std::ranges::contains(searchMoves, move)) searchMoves.emplace_back(move);
+            }
             else (void)(read("ponder", limits.ponder) || read("infinite", limits.infinite) || read("depth", limits.maxDepth)
                         || read("nodes", limits.maxNodes) || read("movestogo", limits.movestogo) || read("winc", limits.winc)
-                        || read("binc", limits.binc) || read("movetime", limits.movetime));
+                        || read("binc", limits.binc) || read("movetime", limits.movetime) || read("mate", limits.mate));
         }
 
         // The bestmove of these two waits for ponderhit or stop, however soon the
@@ -266,8 +288,8 @@ namespace uci {
             // parsed after this point, so its flag survives. Cleared inside the
             // search thread, a stop landing during startup was lost.
             engine.prepareSearch();
-            searchThread = std::thread([this, limits] {
-                const chess::Move move = engine.search(limits);
+            searchThread = std::thread([this, limits, searchMoves] {
+                const chess::Move move = engine.search(limits, searchMoves);
                 // No legal move (mated or stalemated root): UCI's null move. A ponder
                 // search ends in a real move after ponderhit, so it offers a ponder move too.
                 const bool hasMove = chess::isValidSquare(move.from) && chess::isValidSquare(move.to);

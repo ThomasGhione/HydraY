@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <format>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -217,16 +218,38 @@ std::vector<std::unique_ptr<HelperSlot>> helperSlots;
 // Helpers running in the current search; slots past it may hold stale counts.
 int activeHelperCount = 0;
 
-// This runtime's nodes plus every active helper's, read with relaxed loads.
-uint64_t totalNodesSearched(const SearchRuntime& runtime) noexcept {
-    const auto load = [](const uint64_t& word) {
-        return std::atomic_ref<uint64_t>(const_cast<uint64_t&>(word)).load(std::memory_order_relaxed);
+// This runtime's counter plus every active helper's, read with relaxed loads.
+uint64_t totalOf(uint64_t SearchRuntime::* counter, const SearchRuntime& runtime) noexcept {
+    const auto load = [counter](const SearchRuntime& r) {
+        return std::atomic_ref<uint64_t>(const_cast<uint64_t&>(r.*counter)).load(std::memory_order_relaxed);
     };
-    uint64_t total = load(runtime.nodesSearched);
-    for (int i = 0; i < activeHelperCount; ++i) {
-        total += load(helperSlots[i]->runtime.nodesSearched);
-    }
+    uint64_t total = load(runtime);
+    for (int i = 0; i < activeHelperCount; ++i) total += load(helperSlots[i]->runtime);
     return total;
+}
+
+int64_t elapsedMs(const SearchRuntime& runtime) noexcept {
+    return runtime.timeManager != nullptr ? runtime.timeManager->elapsedMs() : 0;
+}
+
+// Bounds and the current move are news only in a long search.
+bool reportsProgress(const SearchRuntime& runtime) noexcept {
+    return runtime.emitUciInfo && elapsedMs(runtime) > 3000;
+}
+
+// The moves that `only` names, or every move when it names none of them.
+void restrictTo(MoveList& moves, const MoveList& only) noexcept {
+    MoveList kept;
+    for (const Move& m : moves) if (std::ranges::contains(only, m)) kept.emplace_back(m);
+    if (!kept.is_empty()) moves = kept;
+}
+
+// The tables' ranking of the root moves the search may play.
+std::vector<syzygy::RootMove> rootTbMoves(const SearchRuntime& runtime, const Board& board) {
+    auto tbMoves = runtime.syzygyProber->probeRoot(board);
+    if (!runtime.searchMoves.is_empty())
+        std::erase_if(tbMoves, [&](const syzygy::RootMove& m) { return !std::ranges::contains(runtime.searchMoves, m.move); });
+    return tbMoves;
 }
 
 // The principal variation: move, then up to 15 moves read back from the TT on a
@@ -248,22 +271,26 @@ std::string buildPv(Board board, const TT& tt, Move move) noexcept {
     return pv;
 }
 
-// One `info` line for a completed iteration. The PV starts with firstMove and
-// follows the TT from the position after it: the root entry itself may already
-// hold a helper's move.
-void emitUciInfoLine(int depth, int32_t score, const SearchRuntime& runtime,
-                     const Board& rootBoard, const Move& firstMove) noexcept {
-    const int64_t timeMs = (runtime.timeManager != nullptr) ? runtime.timeManager->elapsedMs() : 0;
-    const uint64_t nodes = totalNodesSearched(runtime);
+// Full moves to the mate a score at or beyond MATE_BOUND announces.
+constexpr int32_t mateMoves(int32_t score) noexcept { return (MATE_VALUE - std::abs(score) + 1) / 2; }
+
+// One `info` line: a completed iteration, or an aspiration fail with its bound.
+// The PV starts with firstMove and follows the TT from the position after it:
+// the root entry itself may already hold a helper's move.
+void emitUciInfoLine(int depth, int32_t score, const SearchRuntime& runtime, const Board& rootBoard,
+                     const Move& firstMove, int line = 1, std::string_view bound = "") noexcept {
+    const int64_t timeMs = elapsedMs(runtime);
+    const uint64_t nodes = totalOf(&SearchRuntime::nodesSearched, runtime);
     const int64_t nps = (timeMs > 0)
         ? static_cast<int64_t>(static_cast<long double>(nodes) * 1000.0L / static_cast<long double>(timeMs))
         : 0;
 
-    const int32_t mateMoves = (MATE_VALUE - std::abs(score) + 1) / 2;
-    uci::emit(std::format("info depth {} score {} {} nodes {} nps {} time {} pv {}\n", depth,
-                          std::abs(score) >= MATE_BOUND ? "mate" : "cp",
-                          std::abs(score) >= MATE_BOUND ? (score > 0 ? mateMoves : -mateMoves) : score,
-                          nodes, nps, timeMs, buildPv(rootBoard, *runtime.transpositionTable, firstMove)));
+    const bool mate = std::abs(score) >= MATE_BOUND;
+    uci::emit(std::format("info depth {} seldepth {}{} score {} {}{} nodes {} nps {} hashfull {} tbhits {} time {} pv {}\n",
+                          depth, runtime.selDepth, runtime.multiPv > 1 ? std::format(" multipv {}", line) : "",
+                          mate ? "mate" : "cp", !mate ? score : score > 0 ? mateMoves(score) : -mateMoves(score), bound,
+                          nodes, nps, runtime.transpositionTable->hashfull(), totalOf(&SearchRuntime::tbHits, runtime),
+                          timeMs, buildPv(rootBoard, *runtime.transpositionTable, firstMove)));
 }
 
 } // namespace
@@ -548,6 +575,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     const bool hasExcludedMove = chess::isValidSquare(excludedMove.from);
     int32_t early = 0;
     if (enterNode(b, runtime, ply, early)) return early;
+    if constexpr (PV) runtime.selDepth = std::max(runtime.selDepth, ply);
 
     // Mate-distance pruning; it never demotes a PV node to a null window.
     if (ply > 0) {
@@ -584,6 +612,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
     if (!hasExcludedMove && runtime.syzygyProber != nullptr
         && depth >= runtime.syzygyProber->probeDepth && b.castlingRights() == 0) {
         if (const auto wdl = runtime.syzygyProber->probeWDL(b)) {
+            std::atomic_ref<uint64_t>(runtime.tbHits).store(runtime.tbHits + 1, std::memory_order_relaxed);
             const int32_t tbScore = syzygy::SyzygyProber::wdlToScore(*wdl, ply);
             const uint8_t flag = (tbScore == 0) ? TT::Entry::EXACT
                                : (tbScore > 0)  ? TT::Entry::LOWERBOUND
@@ -855,6 +884,8 @@ Move getBestMove(Board& rootBoard, const MoveList& moves, SearchRuntime& runtime
             break;
         }
         const Move& m = ordered.moves[i];
+        if (reportsProgress(runtime))
+            uci::emit(std::format("info depth {} currmove {} currmovenumber {}\n", runtime.depth, m.toUCIString(), i + 1));
         int32_t score = scoreMove(m, alpha, (i == 0) ? beta : alpha + 1, i != 0);
         if (i > 0 && score > alpha) score = scoreMove(m, alpha, beta, false);
 
@@ -889,7 +920,8 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
     // reversible half-move is searched like any other: nobody claimed the
     // draw, and the first generated move can lose a piece.
     if (rootBoard.hasInsufficientMaterialDraw()) {
-        const MoveList drawMoves = MoveGenerator::generateLegalMoves(rootBoard);
+        MoveList drawMoves = MoveGenerator::generateLegalMoves(rootBoard);
+        restrictTo(drawMoves, runtime.searchMoves);
         runtime.eval = 0;
         return {.completedAnyDepth = true, .terminalRoot = true, .bestMove = drawMoves.is_empty() ? Move{} : drawMoves[0]};
     }
@@ -900,12 +932,14 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         return {.bestScore = runtime.eval = rootBoard.inCheck(rootBoard.getActiveColor()) ? -MATE_VALUE : 0};
     }
 
+    restrictTo(moves, runtime.searchMoves);
+
     // A root in TB range plays the best DTZ move without a search: the tables
     // already order the moves by exact distance to zeroing, which the eval
     // cannot. Main thread only: tb_probe_root is not thread-safe, and a helper's
     // info line would interleave with the main thread's output.
     if (!runtime.isHelper && runtime.syzygyProber != nullptr && rootBoard.castlingRights() == 0) {
-        const auto tbMoves = runtime.syzygyProber->probeRoot(rootBoard);
+        const auto tbMoves = rootTbMoves(runtime, rootBoard);
         const auto tbBest = std::ranges::max_element(tbMoves, {}, &syzygy::RootMove::tbRank);
         // Played only if it is in our own legal-move list, an encoding check.
         if (tbBest != tbMoves.end() && std::ranges::contains(moves, tbBest->move)) {
@@ -922,11 +956,7 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
     // Tablebase-drawn root (see searchBestMove): the drawing moves only, and
     // the score shown is the tables' 0, not the eval that chooses among them.
     const bool tbDrawnRoot = !runtime.tbDrawMoves.is_empty();
-    if (tbDrawnRoot) {
-        MoveList kept;
-        for (const Move& m : moves) if (std::ranges::contains(runtime.tbDrawMoves, m)) kept.emplace_back(m);
-        if (!kept.is_empty()) moves = kept;
-    }
+    restrictTo(moves, runtime.tbDrawMoves);
 
     IterativeSearchResult result;
     Move bestMove = moves[0];
@@ -948,6 +978,7 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
         }
 
         runtime.depth = currentDepth;
+        runtime.selDepth = 0;
         // Before depth 1 bestMove is moves[0]: the rotation is then a no-op.
         if (const auto it = std::ranges::find(moves, bestMove); it != moves.end()) std::rotate(moves.begin(), it, it + 1);
         runtime.clearInterrupted();
@@ -976,6 +1007,8 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
                 const int32_t score = runtime.eval;
                 const bool failLow = (score <= iterationAlpha);
                 if (!failLow && score < iterationBeta) break;
+                if (reportsProgress(runtime))
+                    emitUciInfoLine(currentDepth, score, runtime, rootBoard, candidate, 1, failLow ? " upperbound" : " lowerbound");
                 failHighs = (failLow || std::abs(score) >= TB_WIN_BOUND) ? 0 : std::min<int>(failHighs + 1, ROOT_FAIL_HIGH_MAX);
                 center = failLow ? std::min(center, score) : std::max(center, score);
                 delta = std::min(WINDOW_HARD_CAP, delta * 2 + 10);
@@ -1004,10 +1037,30 @@ IterativeSearchResult runIterativeDeepening(Board& rootBoard, SearchRuntime& run
 
         result = {.completedAnyDepth = true, .completedDepth = currentDepth, .bestMove = bestMove,
                   .bestScore = tbDrawnRoot ? 0 : runtime.eval};
-        runtime.transpositionTable->store(rootBoard.getHash(), currentDepth, scoreToTT(runtime.eval, 0),
-                                          static_cast<uint8_t>(determineFlag(runtime.eval, iterationAlpha, iterationBeta)),
-                                          TT::Entry::encodeMove(bestMove));
+        // The score of some of the moves is not the position's.
+        if (runtime.searchMoves.is_empty())
+            runtime.transpositionTable->store(rootBoard.getHash(), currentDepth, scoreToTT(runtime.eval, 0),
+                                              static_cast<uint8_t>(determineFlag(runtime.eval, iterationAlpha, iterationBeta)),
+                                              TT::Entry::encodeMove(bestMove));
         if (runtime.emitUciInfo) emitUciInfoLine(currentDepth, result.bestScore, runtime, rootBoard, bestMove);
+
+        // MultiPV: each next line is the best of the moves not taken yet. Printed
+        // best first: a later search may score above an earlier one.
+        std::vector<std::pair<int32_t, Move>> lines;
+        MoveList rest = moves;
+        Move taken = bestMove;
+        while (std::cmp_less(lines.size() + 1, std::min(runtime.multiPv, moves.size))) {
+            rest.size = static_cast<int>(std::remove(rest.begin(), rest.end(), taken) - rest.begin());
+            taken = getBestMove(rootBoard, rest, runtime);
+            if (runtime.isInterrupted()) break;
+            lines.emplace_back(runtime.eval, taken);
+        }
+        std::ranges::stable_sort(lines, std::greater{}, &std::pair<int32_t, Move>::first);
+        for (int line = 2; const auto& [score, move] : lines)
+            if (runtime.emitUciInfo) emitUciInfoLine(currentDepth, score, runtime, rootBoard, move, line++);
+        runtime.eval = prevScore;
+
+        if (runtime.mateLimit > 0 && std::abs(prevScore) >= MATE_BOUND && mateMoves(prevScore) <= runtime.mateLimit) break;
     }
 
     // A deadline before depth 1 completes (a few ms left, or the thread
@@ -1053,6 +1106,7 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
     runtime.clearInterrupted();
     runtime.transpositionTable->incrementGeneration();
     runtime.nodesSearched = 0;
+    runtime.tbHits = 0;
     runtime.softResetHistory();
 
     // A tablebase-drawn root: the tables rank every drawing move 0 and do not
@@ -1063,7 +1117,7 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
     runtime.tbDrawMoves.size = 0;
     bool tbAnswersRoot = false;
     if (prober != nullptr && board.castlingRights() == 0) {
-        const auto tbMoves = prober->probeRoot(board);
+        const auto tbMoves = rootTbMoves(runtime, board);
         const auto tbBest = std::ranges::max_element(tbMoves, {}, &syzygy::RootMove::tbRank);
         if (tbBest != tbMoves.end() && tbBest->tbRank == 0) {
             for (const syzygy::RootMove& m : tbMoves) {
@@ -1103,9 +1157,11 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
         hr.transpositionTable  = runtime.transpositionTable;
         hr.syzygyProber        = runtime.syzygyProber;
         hr.tbDrawMoves         = runtime.tbDrawMoves;
+        hr.searchMoves         = runtime.searchMoves;
         hr.stopSearchRequested = &helperStop;
         hr.maxNodes            = runtime.maxNodes;
         hr.nodesSearched       = 0;
+        hr.tbHits              = 0;
         hr.clearInterrupted();
         slot.board = board;
         slot.result = {};
@@ -1164,7 +1220,8 @@ Move searchBestMove(Board& board, SearchRuntime& runtime, int requestedDepth) no
         return result.bestMove;
     }
     // Nothing completed: a deterministic fallback move.
-    const MoveList fallbackMoves = MoveGenerator::generateLegalMoves(board);
+    MoveList fallbackMoves = MoveGenerator::generateLegalMoves(board);
+    restrictTo(fallbackMoves, runtime.searchMoves);
     runtime.eval = evaluate(board);
     return fallbackMoves.is_empty() ? Move{} : fallbackMoves[0];
 }

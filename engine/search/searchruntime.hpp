@@ -86,6 +86,15 @@ struct SearchRuntime {
     // Not empty at a tablebase-drawn root: the drawing moves, the only ones the
     // root searches (searchBestMove fills it, the tables are off meanwhile).
     MoveList                  tbDrawMoves {};
+    // UCI `go searchmoves`: the only root moves allowed, all when empty.
+    MoveList                  searchMoves {};
+
+    // --- UCI reports and options, last: the tables above keep their place ---
+    // Positions scored by the tables; counted and read like nodesSearched.
+    uint64_t tbHits        = 0;
+    int      selDepth      = 0;     // the deepest PV node of the current iteration
+    int      multiPv       = 1;     // UCI `MultiPV`: root lines searched per depth
+    int      mateLimit     = 0;     // UCI `go mate N`, 0 = none
 
     [[nodiscard]] inline bool shouldAbort() const noexcept {
         return stopSearchRequested != nullptr

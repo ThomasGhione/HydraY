@@ -38,13 +38,15 @@ public:
     // Clears the stop flags and any stale ponderhit. The UCI reader thread calls
     // it before starting the search thread, so a `stop` right after `go` is kept.
     void prepareSearch() noexcept;
-    chess::Move search(const time::Limits& limits) noexcept;
+    // `searchMoves`, when not empty, restricts the root to those moves.
+    chess::Move search(const time::Limits& limits, const MoveList& searchMoves = {}) noexcept;
     void stop() noexcept { stopSearchRequested.store(true, std::memory_order_release); }
 
     chess::Board board;
     SearchRuntime searchRuntime = boundRuntime(1);
-    // UCI `Threads`; survives reset().
+    // UCI `Threads` and `MultiPV`; they survive reset().
     int requestedThreads = 1;
+    int multiPv = 1;
     syzygy::SyzygyProber syzygyProber;
     TT tt;
     time::TimeManager timeManager;
