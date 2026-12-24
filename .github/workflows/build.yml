@@ -19,6 +19,8 @@ jobs:
         run: make prod CXX=g++ ARCH="-march=x86-64-v3"
       - name: Embedded net self-test
         run: ./chess nnue-selftest nnue/net/hydray.nnue
+      - name: Unit tests
+        run: make test CXX=g++ ARCH="-march=x86-64-v3" && ./tests/test
       - name: Perft
         run: ./chess perft suite 5
       - name: Bench signature

@@ -48,7 +48,7 @@ const auto boardSuite = [] {
            "r3kb1r/pp1n1ppp/2p1bq2/8/2Pp4/5PP1/PP1BP1BP/2RQK1NR b Kkq - 4 11",
            "r2qk2r/1bpnbpp1/pp1p3p/3Pp3/P1B1P3/2N1nN2/1PPQ1PPP/R4RK1 w kq - 0 12",
            "r4rk1/1b3p1p/p2b1p2/1pp5/8/1BP3N1/PP3PPP/R4RK1 w - - 0 18",
-           "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e4 0 1"}) {
+           "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"}) {
       expect(chess::Board(fen).boardToFen() == fen) << fen << "\n";
     }
   };
