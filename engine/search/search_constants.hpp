@@ -121,8 +121,9 @@ inline Spin SEE_PRUNE_MAX_DEPTH{3, "SEE_PRUNE_MAX_DEPTH", 0, 12};
 inline Spin QUIET_SEE_MARGIN{12, "QUIET_SEE_MARGIN", 0, 200};
 inline Spin QUIET_SEE_MAX_DEPTH{6, "QUIET_SEE_MAX_DEPTH", 0, 12};
 // Singular extension.
-inline constexpr int SE_MIN_DEPTH     = 6;
-inline constexpr int SE_DEPTH_MARGIN  = 3;
+inline Spin SE_MIN_DEPTH{6, "SE_MIN_DEPTH", 4, 12};
+inline Spin SE_DEPTH_MARGIN{3, "SE_DEPTH_MARGIN", 1, 6};
+inline Spin SE_PROBE_DEPTH_PCT{50, "SE_PROBE_DEPTH_PCT", 25, 75}; // probe depth = depth*pct/100 - 1
 inline Spin SE_BETA_MARGIN{3, "SE_BETA_MARGIN", 0, 16};  // seBeta = ttScore - margin*depth
 // ProbCut.
 inline Spin PROBCUT_MARGIN{155, "PROBCUT_MARGIN", 30, 250};
@@ -235,18 +236,18 @@ constexpr int16_t contHistRow(int side, int pieceType, int toSq) noexcept {
 // --- Move ordering scores ---
 inline constexpr int32_t HASH_MOVE_SCORE      = 100000;
 inline constexpr int32_t CAPTURE_BASE_SCORE   = 10000;
-inline constexpr int32_t KILLER_1_SCORE       = 9000;
-inline constexpr int32_t KILLER_2_SCORE       = 8500;
-inline constexpr int32_t COUNTER_MOVE_SCORE   = 8200;
-inline constexpr int32_t PROMOTION_BASE_SCORE = 7000;
-inline constexpr int32_t HISTORY_SCORE_MAX    = 7500;
-inline constexpr int32_t HISTORY_SCORE_MIN    = -2000;
+inline Spin KILLER_1_SCORE{9000, "KILLER_1_SCORE", 0, 12000};
+inline Spin KILLER_2_SCORE{8500, "KILLER_2_SCORE", 0, 12000};
+inline Spin COUNTER_MOVE_SCORE{8200, "COUNTER_MOVE_SCORE", 0, 12000};
+inline Spin PROMOTION_BASE_SCORE{7000, "PROMOTION_BASE_SCORE", 0, 12000};
+inline Spin HISTORY_SCORE_MAX{7500, "HISTORY_SCORE_MAX", 1000, 12000};
+inline Spin HISTORY_SCORE_MIN{-2000, "HISTORY_SCORE_MIN", -9000, 0};
 // Qsearch tactical move scoring.
 inline constexpr int32_t TACTICAL_PROMOTION_SCORE = 9000;
-inline constexpr int32_t FUTILITY_MARGIN          = 100;
-inline constexpr int32_t MOVE_DELTA_MARGIN        = 140;
-inline constexpr int32_t SEE_THRESHOLD_SHALLOW    = -24; // ply < 10
-inline constexpr int32_t SEE_THRESHOLD_MID        = -12; // 10 <= ply < 20
-inline constexpr int32_t SEE_THRESHOLD_DEEP       = -4;  // ply >= 20
+inline Spin FUTILITY_MARGIN{100, "FUTILITY_MARGIN", 0, 400};
+inline Spin MOVE_DELTA_MARGIN{140, "MOVE_DELTA_MARGIN", 0, 500};
+inline Spin SEE_THRESHOLD_SHALLOW{-24, "SEE_THRESHOLD_SHALLOW", -150, 50}; // ply < 10
+inline Spin SEE_THRESHOLD_MID{-12, "SEE_THRESHOLD_MID", -150, 50}; // 10 <= ply < 20
+inline Spin SEE_THRESHOLD_DEEP{-4, "SEE_THRESHOLD_DEEP", -150, 50};  // ply >= 20
 
 } // namespace engine

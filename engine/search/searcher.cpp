@@ -651,7 +651,7 @@ int32_t searchPosition(Board& b, SearchRuntime& runtime, int depth, int32_t alph
         const int32_t seBeta = ttSeScore - SE_BETA_MARGIN * depth;
         // Only this node's own store is suppressed (by the excluded move); the
         // probe's descendants store normally.
-        const int32_t seScore = searchPosition<false>(b, runtime, depth / 2 - 1, seBeta - 1, seBeta, ply,
+        const int32_t seScore = searchPosition<false>(b, runtime, depth * SE_PROBE_DEPTH_PCT / 100 - 1, seBeta - 1, seBeta, ply,
                                                allowHeuristicUpdates, previousMove, false,
                                                TT::Entry::decodeMove(tte.move), cutNode);
         if (seScore < seBeta) {

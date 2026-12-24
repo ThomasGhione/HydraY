@@ -1,0 +1,13 @@
+{
+  "parameter_ranges": {
+    "KILLER_1_SCORE": "Integer(5000, 11000)",
+    "KILLER_2_SCORE": "Integer(5000, 11000)",
+    "COUNTER_MOVE_SCORE": "Integer(4000, 11000)",
+    "PROMOTION_BASE_SCORE": "Integer(4000, 11000)",
+    "HISTORY_SCORE_MAX": "Integer(4000, 11000)",
+    "HISTORY_SCORE_MIN": "Integer(-6000, -500)"
+  },
+  "data_path": "search_scores_data.npz",
+  "model_path": "search_scores_model.pkl",
+  "log_path": "log_search_scores.txt"
+}

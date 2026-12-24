@@ -1,0 +1,12 @@
+{
+  "parameter_ranges": {
+    "FUTILITY_MARGIN": "Integer(0, 300)",
+    "MOVE_DELTA_MARGIN": "Integer(0, 350)",
+    "SEE_THRESHOLD_SHALLOW": "Integer(-110, 30)",
+    "SEE_THRESHOLD_MID": "Integer(-110, 30)",
+    "SEE_THRESHOLD_DEEP": "Integer(-110, 30)"
+  },
+  "data_path": "search_qsearch_data.npz",
+  "model_path": "search_qsearch_model.pkl",
+  "log_path": "log_search_qsearch.txt"
+}

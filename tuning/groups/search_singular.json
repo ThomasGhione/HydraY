@@ -1,0 +1,11 @@
+{
+  "parameter_ranges": {
+    "SE_MIN_DEPTH": "Integer(4, 9)",
+    "SE_DEPTH_MARGIN": "Integer(1, 6)",
+    "SE_PROBE_DEPTH_PCT": "Integer(30, 70)",
+    "SE_BETA_MARGIN": "Integer(1, 8)"
+  },
+  "data_path": "search_singular_data.npz",
+  "model_path": "search_singular_model.pkl",
+  "log_path": "log_search_singular.txt"
+}
