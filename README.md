@@ -179,7 +179,7 @@ with Docker.
 ### Training
 
 The trainer is in `nnue/trainer/` (Rust, bullet-based), with Colab notebooks
-for GPU runs; `colab_v11_threats.ipynb` holds the recipe of the current net.
+for GPU runs; `colab_v12_threats.ipynb` holds the recipe of the current net.
 `nnue/trainer/src/bin/sanity_deep.rs` is the reference reader for the
 quantised layout: run it on any new net before swapping it in.
 
