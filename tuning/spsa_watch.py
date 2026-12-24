@@ -53,7 +53,8 @@ def draw(fig, axes, group, params):
         ax.set_facecolor(SURFACE)
         ax.axhspan(start - c_end / 2, start + c_end / 2, color=BAND, lw=0)
         ax.axhline(start, color="#8a8985", lw=1, ls="--")
-        title = f"{key}   {values[-1]:.1f}   ({(values[-1] - start) / c_end:+.2f} c_end)"
+        val_fmt = f"{values[-1]:.2f}" if c_end < 2 else f"{values[-1]:.1f}"
+        title = f"{key}   {val_fmt}   ({(values[-1] - start) / c_end:+.2f} c_end)"
         ax.plot(its, values, color=SERIES, lw=1.6)
         ax.plot(its[-1], values[-1], "o", color=SERIES, ms=5, mec=SURFACE, mew=1.5)
         ax.set_title(title, loc="left", color=INK, fontsize=9)
@@ -75,14 +76,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("group")
     ap.add_argument("--every", type=int, default=60)
+    ap.add_argument("--engine", default=None, help="engine binary for spin defaults")
     args = ap.parse_args()
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C closes the GTK/Qt window too
 
     # Starts are resolved once, as spsa.py does: a run must not rebuild the engine.
-    params = load_params(SCRIPT_DIR / "groups" / f"{args.group}.json")
+    eng = Path(args.engine).resolve() if args.engine else None
+    params = (load_params(SCRIPT_DIR / "groups" / f"{args.group}.json", eng)
+              if eng else load_params(SCRIPT_DIR / "groups" / f"{args.group}.json"))
     n = len(params)
-    cols = 3
-    fig, axes = plt.subplots((n + cols - 1) // cols, cols, figsize=(15, 9), facecolor=SURFACE)
+    cols = 3 if n <= 15 else (5 if n <= 30 else 6)
+    rows_n = (n + cols - 1) // cols
+    fig, axes = plt.subplots(rows_n, cols,
+                             figsize=(min(22, 4.6 * cols), min(13, 2.2 * rows_n)),
+                             facecolor=SURFACE)
     fig.canvas.manager.set_window_title(f"SPSA {args.group}")
     axes = axes.flatten()
     anim = FuncAnimation(fig, lambda _: draw(fig, axes, args.group, params),

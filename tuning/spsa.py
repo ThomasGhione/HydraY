@@ -24,6 +24,7 @@ Usage:  ./spsa.py search_corrhist [--iterations 1500] [--pairs 8] [--tc 8+0.08]
 """
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -38,6 +39,9 @@ BOOK = SCRIPT_DIR / "books" / "openings.pgn"
 
 ALPHA, GAMMA = 0.602, 0.101
 INTEGER_RE = re.compile(r"Integer\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)")
+SPIN_RE = re.compile(
+    r"option name (\S+) type spin default (-?\d+) min (-?\d+) max (-?\d+)"
+)
 RESULT_RE = re.compile(r"Games: (\d+), Wins: (\d+), Losses: (\d+), Draws: (\d+)")
 
 
@@ -46,47 +50,45 @@ def option_name(key):
     return "".join(part.capitalize() for part in key.split("_"))
 
 
-def engine_defaults():
-    out = subprocess.run([str(ENGINE), "-uci"], input="uci\nquit\n",
+def engine_spins(engine_path=ENGINE):
+    out = subprocess.run([str(engine_path), "-uci"], input="uci\nquit\n",
                          capture_output=True, text=True, timeout=30).stdout
-    defaults = {}
-    for m in re.finditer(r"option name (\S+) type spin default (-?\d+)", out):
-        defaults[m.group(1).lower()] = int(m.group(2))
-    return defaults
+    spins = {}
+    for m in SPIN_RE.finditer(out):
+        spins[m.group(1).lower()] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+    return spins
 
 
-def load_params(group_file):
+def load_params(group_file, engine_path=ENGINE):
     ranges = json.loads(group_file.read_text())["parameter_ranges"]
-    defaults = None
+    spins = engine_spins(engine_path)
     params = []
     for key, spec in ranges.items():
+        opt = option_name(key)
+        eng = spins.get(opt.lower())
+        if eng is None:
+            sys.exit(f"{key}: the engine offers no spin option {opt}")
+        eng_default, eng_min, eng_max = eng
         if isinstance(spec, str):
             m = INTEGER_RE.fullmatch(spec.strip())
             if not m:
                 sys.exit(f"{key}: cannot parse range {spec!r}")
             lo, hi = int(m.group(1)), int(m.group(2))
-            if defaults is None:
-                defaults = engine_defaults()
-            start = defaults.get(option_name(key).lower())
-            if start is None:
-                sys.exit(f"{key}: the engine offers no spin option {option_name(key)}")
-            spec = {"start": start, "min": lo, "max": hi,
+            spec = {"start": eng_default, "min": lo, "max": hi,
                     "c_end": (hi - lo) / 20, "r_end": 0.002}
         elif "start" not in spec:
-            if defaults is None:
-                defaults = engine_defaults()
-            start = defaults.get(option_name(key).lower())
-            if start is None:
-                sys.exit(f"{key}: the engine offers no spin option {option_name(key)}")
-            spec = {"start": start, **spec}
-        params.append({"key": key, "option": option_name(key), **spec})
+            spec = {"start": eng_default, **spec}
+        if spec["min"] < eng_min or spec["max"] > eng_max:
+            sys.exit(f"{key}: group range [{spec['min']}, {spec['max']}] "
+                     f"exceeds engine spin bounds [{eng_min}, {eng_max}]")
+        params.append({"key": key, "option": opt, **spec})
     return params
 
 
 def play(theta_plus, theta_minus, params, args, seed, pgn):
     def engine(name, theta):
         opts = [f"option.{p['option']}={v}" for p, v in zip(params, theta)]
-        return ["-engine", f"name={name}", f"cmd={ENGINE}", "args=-uci", *opts]
+        return ["-engine", f"name={name}", f"cmd={args.engine}", "args=-uci", *opts]
 
     cmd = ["fastchess",
            *engine("plus", theta_plus), *engine("minus", theta_minus),
@@ -114,7 +116,9 @@ def main():
     ap.add_argument("--tc", default="8+0.08")
     ap.add_argument("--hash", type=int, default=64)
     ap.add_argument("--concurrency", type=int, default=0, help="default: physical cores - 1")
+    ap.add_argument("--engine", default=str(ENGINE), help="engine binary (default: ../chess)")
     args = ap.parse_args()
+    args.engine = Path(args.engine).resolve()
 
     if not args.concurrency:
         out = subprocess.run(["lscpu", "-p=Core,Socket"], capture_output=True, text=True).stdout
@@ -123,7 +127,7 @@ def main():
 
     os.chdir(SCRIPT_DIR)
     group_file = Path("groups") / f"{args.group}.json"
-    params = load_params(group_file)
+    params = load_params(group_file, args.engine)
     state_file = Path(f"spsa_{args.group}_state.json")
     log_file = Path(f"spsa_{args.group}.log")
     pgn = Path(f"spsa_{args.group}.pgn")
@@ -151,8 +155,15 @@ def main():
         ck = [p["c"] / k ** GAMMA for p in params]
         delta = [random.choice((-1, 1)) for _ in params]
         clamp = lambda v, p: min(p["max"], max(p["min"], v))
-        plus = [round(clamp(t + c * d, p)) for t, c, d, p in zip(theta, ck, delta, params)]
-        minus = [round(clamp(t - c * d, p)) for t, c, d, p in zip(theta, ck, delta, params)]
+        # Coupled stochastic rounding: unbiased E[plus-minus] = 2*ck*d, and guarantees
+        # plus != minus whenever 2*ck >= 1 (essential for small-integer spins).
+        plus, minus = [], []
+        for t, c, d, p in zip(theta, ck, delta, params):
+            u = random.random()
+            vp = clamp(t + c * d, p)
+            vm = clamp(t - c * d, p)
+            plus.append(int(clamp(math.floor(vp + u), p)))
+            minus.append(int(clamp(math.floor(vm + u), p)))
 
         started = time.time()
         wins, losses, draws = play(plus, minus, params, args, seed=k, pgn=pgn)
@@ -171,7 +182,10 @@ def main():
         tmp.write_text(json.dumps(state, indent=2))
         tmp.replace(state_file)
 
-        shown = " ".join(f"{p['key']}={t:.1f}" for p, t in zip(params, theta))
+        shown = " ".join(
+            f"{p['key']}={t:.2f}" if p["c_end"] < 2 else f"{p['key']}={t:.1f}"
+            for p, t in zip(params, theta)
+        )
         line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} it {k}/{N} "
                 f"+{wins} -{losses} ={draws} ({time.time() - started:.0f}s) {shown}")
         print(line, flush=True)

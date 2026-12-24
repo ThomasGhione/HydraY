@@ -1,0 +1,19 @@
+{
+  "parameter_ranges": {
+    "NMP_BASE_R":          {"min": 1, "max": 8,  "c_end": 0.5, "r_end": 0.004},
+    "NMP_EVAL_MAX":        {"min": 0, "max": 10, "c_end": 0.5, "r_end": 0.004},
+    "FUTILITY_MAX_DEPTH":  {"min": 0, "max": 10, "c_end": 0.5, "r_end": 0.004},
+    "LMP_MAX_DEPTH":       {"min": 0, "max": 10, "c_end": 0.5, "r_end": 0.004},
+    "SEE_PRUNE_MAX_DEPTH": {"min": 0, "max": 12, "c_end": 0.6, "r_end": 0.004},
+    "QUIET_SEE_MAX_DEPTH": {"min": 0, "max": 12, "c_end": 0.6, "r_end": 0.004},
+    "SE_MIN_DEPTH":        {"min": 4, "max": 12, "c_end": 0.5, "r_end": 0.004},
+    "SE_DEPTH_MARGIN":     {"min": 1, "max": 6,  "c_end": 0.5, "r_end": 0.004},
+    "SE_BETA_MARGIN":      {"min": 0, "max": 16, "c_end": 0.8, "r_end": 0.004},
+    "LMR_CUT_BONUS":       {"min": 0, "max": 4,  "c_end": 0.5, "r_end": 0.004},
+    "LMR_MIN_INDEX_ALL":   {"min": 1, "max": 8,  "c_end": 0.5, "r_end": 0.004},
+    "LMR_GOOD_HIST":       {"min": 0, "max": 3,  "c_end": 0.5, "r_end": 0.004},
+    "LMR_BAD_HIST":        {"min": 0, "max": 3,  "c_end": 0.5, "r_end": 0.004},
+    "IIR_MIN_DEPTH":       {"min": 2, "max": 12, "c_end": 0.5, "r_end": 0.004},
+    "ROOT_FAIL_HIGH_MAX":  {"min": 0, "max": 6,  "c_end": 0.5, "r_end": 0.004}
+  }
+}
