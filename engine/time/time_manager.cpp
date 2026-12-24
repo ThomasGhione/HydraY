@@ -58,17 +58,20 @@ void TimeManager::init(const Limits& limits, bool sideIsWhite, int movesPlayed,
                                            : std::max(MIN_MOVESTOGO, DEFAULT_MOVESTOGO - std::max(0, movesPlayed));
 
     // Base target: even share of the clock + most of the increment.
-    double base = static_cast<double>(timeLeft) / static_cast<double>(mtg) + static_cast<double>(myInc) * INC_FRACTION;
+    const bool session = limits.movestogo > 0;
+    double base = static_cast<double>(timeLeft) / static_cast<double>(mtg) * (session ? SESSION_SHARE : 1.0)
+                + static_cast<double>(myInc) * INC_FRACTION;
     // Opening ramp, only without an increment: with one the clock refills
     // every move, so there is no reason to under-think the opening.
     if (myInc <= 0 && movesPlayed < OPENING_MOVES)
         base *= OPENING_MIN_SCALE + (1.0 - OPENING_MIN_SCALE) * (static_cast<double>(movesPlayed) / OPENING_MOVES);
 
-    softCapMs_ = std::max(MIN_THINK_MS, scaled(timeLeft, OPT_MAX_FRACTION));
+    const auto cap = [&](double fraction) { return session ? std::max(fraction, std::min(0.85, 1.5 / mtg)) : fraction; };
+    softCapMs_ = std::max(MIN_THINK_MS, scaled(timeLeft, cap(OPT_MAX_FRACTION)));
     baseMs_ = std::clamp<int64_t>(static_cast<int64_t>(base), MIN_THINK_MS, softCapMs_);
     // Hard ceiling: never risk the clock. Fixed at init so it does not
     // fluctuate with stability feedback.
-    hardMs_ = std::min(std::max(baseMs_, std::min(scaled(timeLeft, HARD_MAX_FRACTION), scaled(baseMs_, HARD_MULT))), timeLeft);
+    hardMs_ = std::min(std::max(baseMs_, std::min(scaled(timeLeft, cap(HARD_MAX_FRACTION)), scaled(baseMs_, HARD_MULT))), timeLeft);
     recomputeSoft();
 }
 

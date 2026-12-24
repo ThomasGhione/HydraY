@@ -75,6 +75,10 @@ public:
     static constexpr double  HARD_MULT          = 2.50;
     // Do not start depth d+1 once this fraction of the soft budget is gone.
     static constexpr double  START_NEXT_FRACTION = 0.60;
+    // With movestogo the clock is refilled at the control: a stable search spends
+    // about half of its target, so the even share is raised by this factor and
+    // both caps grow when few moves are left.
+    static constexpr double  SESSION_SHARE      = 1.40;
     // First moves are cheap; ramp the budget in over this many full moves.
     static constexpr int     OPENING_MOVES      = 6;
     // Opening ramp starts here (fraction of base on the very first move).
