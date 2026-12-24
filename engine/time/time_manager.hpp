@@ -79,6 +79,9 @@ public:
     // about half of its target, so the even share is raised by this factor and
     // both caps grow when few moves are left.
     static constexpr double  SESSION_SHARE      = 1.40;
+    // The same for a game with an increment, where half of the clock was still
+    // there at the end. Without one the clock never refills: no raise.
+    static constexpr double  INCREMENT_SHARE    = 1.60;
     // First moves are cheap; ramp the budget in over this many full moves.
     static constexpr int     OPENING_MOVES      = 6;
     // Opening ramp starts here (fraction of base on the very first move).

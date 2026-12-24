@@ -61,6 +61,7 @@ void TimeManager::init(const Limits& limits, bool sideIsWhite, int movesPlayed,
     const bool session = limits.movestogo > 0;
     double base = static_cast<double>(timeLeft) / static_cast<double>(mtg) * (session ? SESSION_SHARE : 1.0)
                 + static_cast<double>(myInc) * INC_FRACTION;
+    if (!session && myInc > 0) base *= INCREMENT_SHARE;
     // Opening ramp, only without an increment: with one the clock refills
     // every move, so there is no reason to under-think the opening.
     if (myInc <= 0 && movesPlayed < OPENING_MOVES)
