@@ -20,6 +20,10 @@ endif
 # Compiler variables
 # clang when installed (node-identical to g++ and faster, see PRODFLAGS);
 # CXX=g++ on the command line or in the environment forces GCC.
+# The C compiler builds tbprobe.c only.
+ifeq ($(origin CC),default)
+CC := gcc
+endif
 ifeq ($(origin CXX),default)
 CXX := $(if $(shell command -v clang++ 2>/dev/null),clang++,g++)
 endif
@@ -62,8 +66,10 @@ OMP_LIBS = -Wl,--no-as-needed -lgomp
 endif
 # Objects (LTO bitcode) from one compiler cannot be linked by the other, and
 # objects built for one ARCH must not reach a binary for another: a switch
-# leaves no stamp for the new combination, which then rebuilds them all.
-BUILD_ID := $(shell printf '%s' '$(ARCH) $(RELEASE_FLAGS) $(PGO_FLAGS)$(if $(EVALFILE), $(EVALFILE))' | cksum | cut -d' ' -f1)
+# leaves no stamp for the new combination, which then rebuilds them all. The
+# path is in it too: the .d files are absolute, so in a copied tree they would
+# still track the headers of the original.
+BUILD_ID := $(shell printf '%s' '$(ROOT_DIR) $(CC) $(ARCH) $(RELEASE_FLAGS) $(PGO_FLAGS)$(if $(EVALFILE), $(EVALFILE))' | cksum | cut -d' ' -f1)
 COMPILER_STAMP = $(OUTPUT_DIR)/.cxx-$(notdir $(CXX))-$(BUILD_ID)
 
 # Clang PGO paths and matching llvm-profdata binary (resolved from $(CXX)'s toolchain dir).
@@ -330,7 +336,7 @@ $(ROOT_DIR)/nnue/net/hydray.nnue: $(ROOT_DIR)/nnue/net/hydray.nnue.sha256
 $(SYZYGY_C_OBJ): $(SYZYGY_C_SRC) $(COMPILER_STAMP)
 	@printf "\nCompiling $<..."
 	@mkdir -p $(dir $@)
-	gcc -O3 $(ARCH) -std=c11 -Wall -MMD -MP -c $< -o $@
+	$(CC) -O3 $(ARCH) -std=c11 -Wall -MMD -MP -c $< -o $@
 
 # Functional-test executable
 $(TEST_APP): $(MODULE_OBJS) $(SYZYGY_C_OBJ) $(TEST_OBJS) $(TEST_MAIN_OBJ)
@@ -487,7 +493,6 @@ cls-compile-files:
 cls: cls-compile-files
 	@printf "\nCleaning..."
 	rm -f $(COMPILATION_DB)
-	rm -rf $(RELEASE_DIR)
 	rm -rf $(GPROF_OUTPUT)
 	@printf "\nClean completed\n\n"
 
