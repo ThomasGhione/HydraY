@@ -88,7 +88,7 @@ static_assert(MATE_VALUE + MAX_PLY <= std::numeric_limits<int16_t>::max(),
 // The LMR table in searcher.cpp is built at startup and rebuilt by
 // rebuildSearchDerivedTables() after a spin write.
 // Null-move reduction: NMP_BASE_R + depth / 3, deeper the further eval beats beta.
-inline Spin NMP_BASE_R{4, "NMP_BASE_R", 1, 8};
+inline Spin NMP_BASE_R{5, "NMP_BASE_R", 1, 8};
 inline Spin NMP_EVAL_DIV{235, "NMP_EVAL_DIV", 50, 400};
 inline Spin NMP_EVAL_MAX{4, "NMP_EVAL_MAX", 0, 10};
 // Reverse futility pruning margin per remaining ply.
@@ -115,16 +115,16 @@ inline Spin HISTORY_PRUNE_THRESHOLD[4] = {
 // SEE capture pruning: skip captures with SEE < -SEE_CAPTURE_MARGIN * depth,
 // depth 1..SEE_PRUNE_MAX_DEPTH.
 inline Spin SEE_CAPTURE_MARGIN{73, "SEE_CAPTURE_MARGIN", 20, 200};
-inline Spin SEE_PRUNE_MAX_DEPTH{3, "SEE_PRUNE_MAX_DEPTH", 0, 12};
+inline Spin SEE_PRUNE_MAX_DEPTH{2, "SEE_PRUNE_MAX_DEPTH", 0, 12};
 // SEE quiet pruning: skip quiets with SEE < -QUIET_SEE_MARGIN * depth^2,
 // depth 1..QUIET_SEE_MAX_DEPTH (0 = off).
 inline Spin QUIET_SEE_MARGIN{12, "QUIET_SEE_MARGIN", 0, 200};
 inline Spin QUIET_SEE_MAX_DEPTH{6, "QUIET_SEE_MAX_DEPTH", 0, 12};
 // Singular extension.
 inline Spin SE_MIN_DEPTH{6, "SE_MIN_DEPTH", 4, 12};
-inline Spin SE_DEPTH_MARGIN{3, "SE_DEPTH_MARGIN", 1, 6};
+inline Spin SE_DEPTH_MARGIN{4, "SE_DEPTH_MARGIN", 1, 6};
 inline Spin SE_PROBE_DEPTH_PCT{50, "SE_PROBE_DEPTH_PCT", 25, 75}; // probe depth = depth*pct/100 - 1
-inline Spin SE_BETA_MARGIN{3, "SE_BETA_MARGIN", 0, 16};  // seBeta = ttScore - margin*depth
+inline Spin SE_BETA_MARGIN{2, "SE_BETA_MARGIN", 0, 16};  // seBeta = ttScore - margin*depth
 // ProbCut.
 inline Spin PROBCUT_MARGIN{155, "PROBCUT_MARGIN", 30, 250};
 inline constexpr int32_t PROBCUT_MIN_DEPTH = 3;
@@ -136,14 +136,14 @@ void rebuildSearchDerivedTables() noexcept;
 // LMR_C == LMR_C_PERCENT / 100.0 (int spin for the tuner).
 inline Spin LMR_C_PERCENT{365, "LMR_C_PERCENT", 150, 600};
 // Extra plies of reduction at an expected cut node.
-inline Spin LMR_CUT_BONUS{2, "LMR_CUT_BONUS", 0, 4};
+inline Spin LMR_CUT_BONUS{3, "LMR_CUT_BONUS", 0, 4};
 // First reduced move index: LMR_MIN_INDEX_ALL at an expected all node
 // (non-PV, not cut), 4 elsewhere.
 inline Spin LMR_MIN_INDEX_ALL{2, "LMR_MIN_INDEX_ALL", 1, 8};
 // Reduction change for a quiet: LMR_BAD_HIST - LMR_GOOD_HIST * n, n = positive
 // signals among its butterfly and continuation history.
-inline Spin LMR_GOOD_HIST{1, "LMR_GOOD_HIST", 0, 3};
-inline Spin LMR_BAD_HIST{1, "LMR_BAD_HIST", 0, 3};
+inline Spin LMR_GOOD_HIST{2, "LMR_GOOD_HIST", 0, 3};
+inline Spin LMR_BAD_HIST{2, "LMR_BAD_HIST", 0, 3};
 // Quiet, continuation and capture history bonus: (depth + 1)^2 * HIST_BONUS_PCT / 100.
 inline Spin HIST_BONUS_PCT{101, "HIST_BONUS_PCT", 25, 1000};
 // Without a hash move a PV or cut node from IIR_MIN_DEPTH takes a ply of depth.

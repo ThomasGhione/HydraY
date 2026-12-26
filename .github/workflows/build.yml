@@ -10,7 +10,7 @@ jobs:
     env:
       # Total nodes of `./chess bench 12`. Every ISA and compiler gives the same
       # number: update it in the commit that changes the search or the net.
-      BENCH_NODES: 223707
+      BENCH_NODES: 267627
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the net from Hugging Face
