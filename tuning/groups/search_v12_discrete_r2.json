@@ -1,0 +1,17 @@
+{
+  "fixed_options": {
+    "LMR_GOOD_HIST": 2,
+    "SE_BETA_MARGIN": 2,
+    "SE_DEPTH_MARGIN": 4
+  },
+  "parameter_ranges": {
+    "LMR_BAD_HIST":        {"start": 1.67, "min": 0, "max": 3,  "c_end": 0.5, "r_end": 0.004},
+    "LMR_CUT_BONUS":       {"start": 2.47, "min": 0, "max": 4,  "c_end": 0.5, "r_end": 0.004},
+    "LMR_MIN_INDEX_ALL":   {"start": 2.63, "min": 1, "max": 8,  "c_end": 0.5, "r_end": 0.004},
+    "SEE_PRUNE_MAX_DEPTH": {"start": 2.46, "min": 0, "max": 12, "c_end": 0.6, "r_end": 0.004},
+    "SE_MIN_DEPTH":        {"start": 5.58, "min": 4, "max": 12, "c_end": 0.5, "r_end": 0.004},
+    "NMP_BASE_R":          {"start": 4.38, "min": 1, "max": 8,  "c_end": 0.5, "r_end": 0.004},
+    "LMP_MAX_DEPTH":       {"start": 4.29, "min": 0, "max": 10, "c_end": 0.5, "r_end": 0.004},
+    "IIR_MIN_DEPTH":       {"start": 2.72, "min": 2, "max": 12, "c_end": 0.5, "r_end": 0.004}
+  }
+}

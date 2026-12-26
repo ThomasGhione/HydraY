@@ -85,9 +85,27 @@ def load_params(group_file, engine_path=ENGINE):
     return params
 
 
-def play(theta_plus, theta_minus, params, args, seed, pgn):
+def load_fixed_options(group_file, engine_path=ENGINE):
+    fixed = json.loads(group_file.read_text()).get("fixed_options", {})
+    if not fixed:
+        return []
+    spins = engine_spins(engine_path)
+    opts = []
+    for key, val in fixed.items():
+        opt = option_name(key)
+        eng = spins.get(opt.lower())
+        if eng is None:
+            sys.exit(f"{key}: the engine offers no spin option {opt}")
+        _, eng_min, eng_max = eng
+        if val < eng_min or val > eng_max:
+            sys.exit(f"{key}: fixed value {val} outside engine spin bounds [{eng_min}, {eng_max}]")
+        opts.append(f"option.{opt}={val}")
+    return opts
+
+
+def play(theta_plus, theta_minus, params, fixed_opts, args, seed, pgn):
     def engine(name, theta):
-        opts = [f"option.{p['option']}={v}" for p, v in zip(params, theta)]
+        opts = [*fixed_opts, *(f"option.{p['option']}={v}" for p, v in zip(params, theta))]
         return ["-engine", f"name={name}", f"cmd={args.engine}", "args=-uci", *opts]
 
     cmd = ["fastchess",
@@ -128,6 +146,9 @@ def main():
     os.chdir(SCRIPT_DIR)
     group_file = Path("groups") / f"{args.group}.json"
     params = load_params(group_file, args.engine)
+    fixed_opts = load_fixed_options(group_file, args.engine)
+    if fixed_opts:
+        print("Fixed options:", " ".join(fixed_opts))
     state_file = Path(f"spsa_{args.group}_state.json")
     log_file = Path(f"spsa_{args.group}.log")
     pgn = Path(f"spsa_{args.group}.pgn")
@@ -166,7 +187,7 @@ def main():
             minus.append(int(clamp(math.floor(vm + u), p)))
 
         started = time.time()
-        wins, losses, draws = play(plus, minus, params, args, seed=k, pgn=pgn)
+        wins, losses, draws = play(plus, minus, params, fixed_opts, args, seed=k, pgn=pgn)
         result = wins - losses
 
         for i, p in enumerate(params):
